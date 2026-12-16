@@ -205,6 +205,18 @@ export function buildFirestoreFichaPayload(
       ? 'petsitter'
       : 'hospedagem';
 
+  const rawStatus = String(ficha.status ?? 'active').toLowerCase().trim();
+  const resolvedStatus =
+    opts.mode === 'client-create'
+      ? 'active'
+      : rawStatus === 'hospedado'
+        ? 'hospedado'
+        : rawStatus === 'completed' || rawStatus === 'finalizada' || rawStatus === 'finalizado' || rawStatus === 'concluida' || rawStatus === 'concluido'
+          ? 'completed'
+          : rawStatus === 'cancelled' || rawStatus === 'canceled' || rawStatus === 'cancelada' || rawStatus === 'cancelado'
+            ? 'cancelled'
+            : 'active';
+
   const base: Record<string, unknown> = {
     id: Math.max(1, Math.abs(Math.floor(Number(ficha.id) || Date.now()))),
     num: clip(ficha.num || '001', 24) || '001',
@@ -245,7 +257,7 @@ export function buildFirestoreFichaPayload(
     dataPagamento: opts.mode === 'client-create' ? '' : clip(ficha.dataPagamento, 24),
     formaPagamento: opts.mode === 'client-create' ? '' : clip(ficha.formaPagamento, 60),
     pagamentos: opts.mode === 'client-create' ? [] : sanitizePaymentsArray(ficha.pagamentos),
-    status: opts.mode === 'client-create' ? 'active' : ficha.status || 'active',
+    status: resolvedStatus,
     autoCheckin: Boolean(ficha.autoCheckin),
     dataCancelamento: clip(ficha.dataCancelamento, 32),
     dataCheckout: clip(ficha.dataCheckout, 32),
@@ -253,7 +265,7 @@ export function buildFirestoreFichaPayload(
     petsAdicionaisData: Array.isArray(ficha.petsAdicionaisData)
       ? ficha.petsAdicionaisData
           .slice(0, 10)
-          .filter((ap) => clip(ap.nome, 120).length > 0)
+          .filter((ap) => Boolean(ap && typeof ap === 'object' && clip(ap.nome, 120).length > 0))
           .map((ap) => ({
             nome: clip(ap.nome, 120),
             especie: clip(ap.especie, 60),
@@ -269,8 +281,9 @@ export function buildFirestoreFichaPayload(
   };
 
   if (ficha._isService !== undefined) base._isService = Boolean(ficha._isService);
-  if (ficha._serviceId !== undefined && Number(ficha._serviceId) !== 0) {
-    base._serviceId = Math.abs(Math.floor(Number(ficha._serviceId)));
+  const parsedServiceId = Number(ficha._serviceId);
+  if (ficha._serviceId !== undefined && Number.isFinite(parsedServiceId) && Math.abs(Math.floor(parsedServiceId)) >= 1) {
+    base._serviceId = Math.abs(Math.floor(parsedServiceId));
   }
 
   if (opts.mode === 'portal-create' || opts.mode === 'client-create') {
@@ -755,7 +768,10 @@ export async function migrateBackupToFirestore(params: {
   const normalized = normalizeLegacyBackupIds({ fichas: params.fichas, servicos: params.servicos });
 
   // Always inspect actual Firestore documents first so docs beyond limit(500) or missing createdAt never break batch writes
-  const serverMeta = new Map<string, { exists: boolean; createdAt?: Timestamp; createdByUid?: string }>();
+  const serverMeta = new Map<
+    string,
+    { exists: boolean; id?: number; createdAt?: Timestamp; createdByUid?: string }
+  >();
   try {
     const [fSnap, sSnap, oSnap, tSnap] = await Promise.all([
       getDocs(collection(db, 'fichas')),
@@ -773,6 +789,7 @@ export async function migrateBackupToFirestore(params: {
         const data = d.data() as Record<string, unknown>;
         serverMeta.set(`${colName}/${d.id}`, {
           exists: true,
+          id: typeof data.id === 'number' && Number.isFinite(data.id) && data.id >= 1 ? data.id : undefined,
           createdAt: data.createdAt instanceof Timestamp ? data.createdAt : undefined,
           createdByUid: typeof data.createdByUid === 'string' ? data.createdByUid : undefined,
         });
@@ -792,6 +809,9 @@ export async function migrateBackupToFirestore(params: {
     const path = `fichas/${f.id}`;
     const meta = serverMeta.get(path);
     const payload = buildFirestoreFichaPayload(f, { mode: 'portal-create', uid: params.uid });
+    if (meta?.exists && meta.id) {
+      payload.id = meta.id;
+    }
     if (meta?.exists && meta.createdAt) {
       payload.createdAt = meta.createdAt;
     }
@@ -817,6 +837,9 @@ export async function migrateBackupToFirestore(params: {
     const path = `servicos/${s.id}`;
     const meta = serverMeta.get(path);
     const payload = buildFirestoreServicoPayload(s, 'create', params.uid);
+    if (meta?.exists && meta.id) {
+      payload.id = meta.id;
+    }
     if (meta?.exists && meta.createdAt) {
       payload.createdAt = meta.createdAt;
     }
