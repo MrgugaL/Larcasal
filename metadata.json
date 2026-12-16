@@ -1,0 +1,6 @@
+{
+  "name": "Lar Casal Pet",
+  "description": "Sistema de gestão para hospedagem, creche e petsitter de pets com agenda, fichas, controle financeiro e sincronização na nuvem.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

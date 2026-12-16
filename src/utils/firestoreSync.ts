@@ -1,0 +1,937 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import { OperationType, db, handleFirestoreError } from '../firebase';
+import type { AppConfig, Ficha, PetData, Servico, TaskPriority, TasksState } from '../types';
+import { getPetsList, normalizeDateISO } from './petHelpers';
+import { DEFAULT_APP_CONFIG, DEFAULT_TASKS } from './storageSync';
+
+const LOCAL_PHOTOS_KEY = 'vg_pet_photos_v1';
+
+function clip(val: unknown, max: number): string {
+  return String(val ?? '').trim().slice(0, max);
+}
+
+function num(val: unknown, min = 0, max = 10000000): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return min;
+  return Math.min(max, Math.max(min, n));
+}
+
+export function clientKeyToDocId(clientKey: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < clientKey.length; i++) {
+    hash ^= clientKey.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const hex = (hash >>> 0).toString(16).padStart(8, '0');
+  const slug = clientKey
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64);
+  return `ck_${slug || 'client'}_${hex}`;
+}
+
+export function loadLocalPhotosMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(LOCAL_PHOTOS_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalPhoto(kind: 'ficha' | 'srv', id: number, photo?: string): void {
+  if (!id) return;
+  try {
+    const map = loadLocalPhotosMap();
+    const key = `${kind}:${id}`;
+    if (photo && photo.startsWith('data:image/')) {
+      map[key] = photo;
+    } else if (!photo) {
+      delete map[key];
+    }
+    localStorage.setItem(LOCAL_PHOTOS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore localStorage quota error when saving optional device-local photo
+  }
+}
+
+export function getLocalPhoto(kind: 'ficha' | 'srv', id: number): string {
+  const map = loadLocalPhotosMap();
+  return map[`${kind}:${id}`] || '';
+}
+
+function sanitizeSafeCloudPhoto(foto?: string): string {
+  const s = String(foto ?? '').trim();
+  if (!s || s.startsWith('data:')) return '';
+  if (s.startsWith('https://')) return s.slice(0, 500);
+  return '';
+}
+
+function buildCompactPetsArray(f: Partial<Ficha>): PetData[] {
+  const list = getPetsList(f);
+  return list.slice(0, 10).map((p) => ({
+    petNome: clip(p.petNome || 'Pet', 120) || 'Pet',
+    petEspecie: clip(p.petEspecie, 60),
+    petRaca: clip(p.petRaca, 80),
+    petSexo: clip(p.petSexo, 24),
+    petIdade: clip(p.petIdade, 40),
+    petPeso: clip(p.petPeso, 40),
+    petPorte: clip(p.petPorte, 40),
+    petCastrado: clip(p.petCastrado, 24),
+    petPelagem: clip(p.petPelagem, 80),
+    necessidades: clip(p.necessidades, 120),
+    ansioso: clip(p.ansioso, 60),
+    ansiosoObs: clip(p.ansiosoObs, 600),
+    ficouLonge: clip(p.ficouLonge, 60),
+    ficouLongeObs: clip(p.ficouLongeObs, 600),
+    petObs: clip(p.petObs, 1500),
+    passeia: clip(p.passeia, 60),
+    passeioQtdDia: clip(p.passeioQtdDia, 60),
+    passeioDuracao: clip(p.passeioDuracao, 60),
+    horaPasseio: clip(p.horaPasseio, 24),
+    passeioColeira: clip(p.passeioColeira, 60),
+    racaoTipo: clip(p.racaoTipo, 160),
+    racaoQtd: clip(p.racaoQtd, 60),
+    racaoRef: clip(p.racaoRef, 40),
+    hora1: clip(p.hora1, 24),
+    hora2: clip(p.hora2, 24),
+    hora3: clip(p.hora3, 24),
+    horasAlim: clip(p.horasAlim, 160),
+    petisco: clip(p.petisco, 60),
+    alimentoProib: clip(p.alimentoProib, 400),
+    alimentoObs: clip(p.alimentoObs, 1000),
+    petAlergia: clip(p.petAlergia, 800),
+    petMed: clip(p.petMed, 800),
+    vetNome: clip(p.vetNome, 120),
+    vetTel: clip(p.vetTel, 40),
+    petVacinas: clip(p.petVacinas, 80),
+    petParasita: clip(p.petParasita, 80),
+  }));
+}
+
+export function hydrateFichaFromFirestore(raw: Record<string, unknown>, localPhotos: Record<string, string>): Ficha {
+  const f = { ...raw } as unknown as Ficha & { source?: string };
+  const pets = Array.isArray(f.pets) ? f.pets : [];
+  const p1 = pets[0];
+  const ent = normalizeDateISO(f.dataEntrada) || f.dataEntrada || '';
+  const sai = normalizeDateISO(f.dataSaida || ent) || ent;
+  const localPhoto = localPhotos[`ficha:${f.id}`] || '';
+
+  return {
+    ...f,
+    ...(p1 ? p1 : {}),
+    id: Number(f.id),
+    dataEntrada: ent,
+    dataSaida: sai,
+    status: f.status || 'active',
+    foto: f.foto || localPhoto,
+    itensTrouxe: Array.isArray(f.itensTrouxe) ? f.itensTrouxe : [],
+    pets,
+    petsAdicionaisData:
+      Array.isArray(f.petsAdicionaisData) && f.petsAdicionaisData.length > 0
+        ? f.petsAdicionaisData
+        : pets.slice(1).map((p) => ({
+            nome: p.petNome || '',
+            especie: p.petEspecie || '',
+            raca: p.petRaca || '',
+            sexo: p.petSexo || '',
+            idade: p.petIdade || '',
+            peso: p.petPeso || '',
+            porte: p.petPorte || '',
+            castrado: p.petCastrado || '',
+          })),
+  };
+}
+
+export function buildFirestoreFichaPayload(
+  ficha: Ficha,
+  opts: {
+    mode: 'portal-create' | 'portal-update' | 'client-create';
+    uid?: string;
+  },
+): Record<string, unknown> {
+  const ent = normalizeDateISO(ficha.dataEntrada) || clip(ficha.dataEntrada, 24);
+  const sai = normalizeDateISO(ficha.dataSaida || ent) || ent;
+  const compactPets = buildCompactPetsArray(ficha);
+  const primaryName = clip(ficha.petNome || compactPets[0]?.petNome || 'Pet', 120) || 'Pet';
+
+  const rawCat = String(
+    ficha.categoriaServico ||
+      (ficha as { servicoTipo?: string }).servicoTipo ||
+      (ficha.tipoServico === 'creche' || ficha.tipoServico === 'petsitter' ? ficha.tipoServico : '') ||
+      'hospedagem',
+  )
+    .toLowerCase()
+    .trim();
+  const resolvedCategoria = rawCat.includes('creche')
+    ? 'creche'
+    : rawCat.includes('petsitter') || rawCat.includes('pet sitter')
+      ? 'petsitter'
+      : 'hospedagem';
+
+  const base: Record<string, unknown> = {
+    id: Math.max(1, Math.abs(Math.floor(Number(ficha.id) || Date.now()))),
+    num: clip(ficha.num || '001', 24) || '001',
+    dataCriacao: clip(ficha.dataCriacao || new Date().toLocaleDateString('pt-BR'), 32),
+    mesAno: clip(ficha.mesAno, 16),
+    source: opts.mode === 'client-create' ? 'client_form' : ficha.source === 'client_form' ? 'client_form' : 'portal',
+    _importada: opts.mode === 'client-create' ? true : Boolean(ficha._importada),
+    categoriaServico: resolvedCategoria,
+    tipoServico: clip(ficha.tipoServico || 'particular', 32) || 'particular',
+    comissaoPetlove: opts.mode === 'client-create' ? 0 : num(ficha.comissaoPetlove, 0, 100),
+    petNome: primaryName,
+    ownerNome: opts.mode === 'client-create' ? clip(ficha.ownerNome || 'Tutor', 160) : clip(ficha.ownerNome, 160),
+    ownerTel: opts.mode === 'client-create' ? clip(ficha.ownerTel || '000000', 40) : clip(ficha.ownerTel, 40),
+    ownerEmail: clip(ficha.ownerEmail, 160),
+    ownerEnd: clip(ficha.ownerEnd, 300),
+    emergNome: clip(ficha.emergNome, 160),
+    emergRel: clip(ficha.emergRel, 80),
+    emergTel: clip(ficha.emergTel, 40),
+    emergTel2: clip(ficha.emergTel2, 40),
+    dataEntrada: ent,
+    horaEntrada: clip(ficha.horaEntrada, 24),
+    dataSaida: sai,
+    horaSaida: clip(ficha.horaSaida, 24),
+    petCama: clip(ficha.petCama, 120),
+    numDias: num(ficha.numDias, 0, 3660),
+    valorDiaria: opts.mode === 'client-create' ? 0 : num(ficha.valorDiaria, 0, 100000),
+    extraDiaria: opts.mode === 'client-create' ? 0 : num(ficha.extraDiaria, 0, 100000),
+    total: opts.mode === 'client-create' ? 0 : num(ficha.total, 0, 10000000),
+    obsHosp: clip(ficha.obsHosp, 3000),
+    foto: sanitizeSafeCloudPhoto(ficha.foto),
+    itensTrouxe: Array.isArray(ficha.itensTrouxe)
+      ? ficha.itensTrouxe.slice(0, 40).map((it) => clip(it, 160)).filter(Boolean)
+      : [],
+    agendarLembrete: Boolean(ficha.agendarLembrete),
+    pagamentoRealizado: opts.mode === 'client-create' ? false : Boolean(ficha.pagamentoRealizado),
+    pagamentoAdiantado: opts.mode === 'client-create' ? false : Boolean(ficha.pagamentoAdiantado),
+    valorPago: opts.mode === 'client-create' ? 0 : num(ficha.valorPago, 0, 10000000),
+    dataPagamento: opts.mode === 'client-create' ? '' : clip(ficha.dataPagamento, 24),
+    formaPagamento: opts.mode === 'client-create' ? '' : clip(ficha.formaPagamento, 60),
+    status: opts.mode === 'client-create' ? 'active' : ficha.status || 'active',
+    autoCheckin: Boolean(ficha.autoCheckin),
+    dataCancelamento: clip(ficha.dataCancelamento, 32),
+    dataCheckout: clip(ficha.dataCheckout, 32),
+    pets: compactPets,
+    petsAdicionaisData: Array.isArray(ficha.petsAdicionaisData)
+      ? ficha.petsAdicionaisData
+          .slice(0, 10)
+          .filter((ap) => clip(ap.nome, 120).length > 0)
+          .map((ap) => ({
+            nome: clip(ap.nome, 120),
+            especie: clip(ap.especie, 60),
+            raca: clip(ap.raca, 80),
+            sexo: clip(ap.sexo, 24),
+            idade: clip(ap.idade, 40),
+            peso: clip(ap.peso, 40),
+            porte: clip(ap.porte, 40),
+            castrado: clip(ap.castrado, 24),
+          }))
+      : [],
+    updatedAt: serverTimestamp(),
+  };
+
+  if (ficha._isService !== undefined) base._isService = Boolean(ficha._isService);
+  if (ficha._serviceId !== undefined && Number(ficha._serviceId) !== 0) {
+    base._serviceId = Math.abs(Math.floor(Number(ficha._serviceId)));
+  }
+
+  if (opts.mode === 'portal-create' || opts.mode === 'client-create') {
+    base.createdAt = serverTimestamp();
+  }
+  if (opts.mode !== 'client-create' && opts.uid) {
+    if (opts.mode === 'portal-create') base.createdByUid = opts.uid;
+    base.updatedByUid = opts.uid;
+  }
+
+  return base;
+}
+
+export function buildFirestoreServicoPayload(
+  srv: Servico,
+  mode: 'create' | 'update',
+  uid?: string,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    id: Math.max(1, Math.abs(Math.floor(Number(srv.id) || Date.now()))),
+    tipo: srv.tipo === 'hospedagem' || srv.tipo === 'petsitter' ? srv.tipo : 'creche',
+    petNome: clip(srv.petNome || 'Pet', 120) || 'Pet',
+    dataInicio: normalizeDateISO(srv.dataInicio) || clip(srv.dataInicio, 24),
+    dataFim: normalizeDateISO(srv.dataFim || srv.dataInicio) || clip(srv.dataFim || srv.dataInicio, 24),
+    horaInicio: clip(srv.horaInicio, 24),
+    horaFim: clip(srv.horaFim, 24),
+    endereco: clip(srv.endereco, 300),
+    valor: num(srv.valor, 0, 1000000),
+    contato: clip(srv.contato, 80),
+    obs: clip(srv.obs, 2000),
+    foto: sanitizeSafeCloudPhoto(srv.foto),
+    agendarLembrete: Boolean(srv.agendarLembrete),
+    pagamentoRealizado: Boolean(srv.pagamentoRealizado),
+    pagamentoAdiantado: Boolean(srv.pagamentoAdiantado),
+    valorPago: num(srv.valorPago, 0, 1000000),
+    dataPagamento: normalizeDateISO(srv.dataPagamento) || clip(srv.dataPagamento, 24),
+    formaPagamento: clip(srv.formaPagamento, 60),
+    updatedAt: serverTimestamp(),
+  };
+  if (mode === 'create') payload.createdAt = serverTimestamp();
+  if (uid) payload.updatedByUid = uid;
+  return payload;
+}
+
+export async function submitClientFichaToFirestore(ficha: Ficha): Promise<string> {
+  const docId = String(Math.max(1, Math.floor(Number(ficha.id) || Date.now())));
+  const path = `fichas/${docId}`;
+  const payload = buildFirestoreFichaPayload(ficha, { mode: 'client-create' });
+  try {
+    await setDoc(doc(db, 'fichas', docId), payload);
+    return docId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function saveFichaToFirestore(ficha: Ficha, existsInCloud: boolean, uid?: string): Promise<void> {
+  const docId = String(ficha.id);
+  const path = `fichas/${docId}`;
+  if (ficha.foto && ficha.foto.startsWith('data:image/')) {
+    saveLocalPhoto('ficha', ficha.id, ficha.foto);
+  }
+  try {
+    if (existsInCloud) {
+      await updateDoc(doc(db, 'fichas', docId), buildFirestoreFichaPayload(ficha, { mode: 'portal-update', uid }));
+    } else {
+      await setDoc(doc(db, 'fichas', docId), buildFirestoreFichaPayload(ficha, { mode: 'portal-create', uid }));
+    }
+  } catch (err) {
+    handleFirestoreError(err, existsInCloud ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deleteFichaFromFirestore(fichaId: number): Promise<void> {
+  const docId = String(fichaId);
+  try {
+    await deleteDoc(doc(db, 'fichas', docId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `fichas/${docId}`);
+  }
+}
+
+export async function saveServicoToFirestore(srv: Servico, existsInCloud: boolean, uid?: string): Promise<void> {
+  const docId = String(srv.id);
+  if (srv.foto && srv.foto.startsWith('data:image/')) {
+    saveLocalPhoto('srv', srv.id, srv.foto);
+  }
+  try {
+    if (existsInCloud) {
+      await updateDoc(doc(db, 'servicos', docId), buildFirestoreServicoPayload(srv, 'update', uid));
+    } else {
+      await setDoc(doc(db, 'servicos', docId), buildFirestoreServicoPayload(srv, 'create', uid));
+    }
+  } catch (err) {
+    handleFirestoreError(err, existsInCloud ? OperationType.UPDATE : OperationType.CREATE, `servicos/${docId}`);
+  }
+}
+
+export async function deleteServicoFromFirestore(servicoId: number): Promise<void> {
+  const docId = String(servicoId);
+  try {
+    await deleteDoc(doc(db, 'servicos', docId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `servicos/${docId}`);
+  }
+}
+
+export async function saveClientObsToFirestore(
+  clientKey: string,
+  note: string,
+  existsInCloud: boolean,
+  uid?: string,
+): Promise<void> {
+  const docId = clientKeyToDocId(clientKey);
+  try {
+    if (existsInCloud) {
+      await updateDoc(doc(db, 'clientesObs', docId), {
+        clientKey: clip(clientKey, 300),
+        note: clip(note, 3000),
+        ...(uid ? { updatedByUid: uid } : {}),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'clientesObs', docId), {
+        clientKey: clip(clientKey, 300),
+        note: clip(note, 3000),
+        ...(uid ? { updatedByUid: uid } : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, existsInCloud ? OperationType.UPDATE : OperationType.CREATE, `clientesObs/${docId}`);
+  }
+}
+
+export async function syncTasksToFirestore(
+  prevTasks: TasksState,
+  nextTasks: TasksState,
+  existingIds: Set<number>,
+  uid?: string,
+): Promise<void> {
+  const flatten = (state: TasksState) => {
+    const map = new Map<number, { priority: TaskPriority; texto: string; feito: boolean }>();
+    (['alta', 'media', 'baixa'] as const).forEach((p) => {
+      for (const t of state[p] || []) {
+        map.set(t.id, { priority: p, texto: t.texto, feito: t.feito });
+      }
+    });
+    return map;
+  };
+
+  const prevMap = flatten(prevTasks);
+  const nextMap = flatten(nextTasks);
+  const batch = writeBatch(db);
+  let ops = 0;
+
+  for (const [id] of prevMap) {
+    if (!nextMap.has(id)) {
+      batch.delete(doc(db, 'tasks', String(id)));
+      ops++;
+    }
+  }
+
+  for (const [id, item] of nextMap) {
+    const old = prevMap.get(id);
+    if (!old || old.priority !== item.priority || old.texto !== item.texto || old.feito !== item.feito) {
+      const ref = doc(db, 'tasks', String(id));
+      if (existingIds.has(id)) {
+        batch.update(ref, {
+          priority: item.priority,
+          texto: clip(item.texto, 300) || 'Tarefa',
+          feito: Boolean(item.feito),
+          ...(uid ? { updatedByUid: uid } : {}),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(ref, {
+          id,
+          priority: item.priority,
+          texto: clip(item.texto, 300) || 'Tarefa',
+          feito: Boolean(item.feito),
+          ...(uid ? { updatedByUid: uid } : {}),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      ops++;
+    }
+  }
+
+  if (ops === 0) return;
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'tasks');
+  }
+}
+
+export async function saveAppSettingsToFirestore(
+  cfg: AppConfig,
+  existsInCloud: boolean,
+  uid?: string,
+): Promise<void> {
+  try {
+    const payload = {
+      defaultDiaria: num(cfg.defaultDiaria, 0, 100000),
+      defaultPetloveTaxa: 0,
+      defaultTipoServico: cfg.defaultTipoServico === 'petlove' ? 'petlove' : 'particular',
+      lockEnabled: Boolean(cfg.lockEnabled),
+      passcodeHash: clip(cfg.passcodeHash, 128),
+      ...(uid ? { updatedByUid: uid } : {}),
+      updatedAt: serverTimestamp(),
+    };
+    if (existsInCloud) {
+      await updateDoc(doc(db, 'settings', 'app'), payload);
+    } else {
+      await setDoc(doc(db, 'settings', 'app'), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, existsInCloud ? OperationType.UPDATE : OperationType.CREATE, 'settings/app');
+  }
+}
+
+export async function saveStaffEmailsToFirestore(
+  emails: string[],
+  existsInCloud: boolean,
+  uid?: string,
+): Promise<void> {
+  const normalized = Array.from(
+    new Set(
+      emails
+        .map((e) => clip(e, 160).toLowerCase())
+        .filter((e) => e.includes('@')),
+    ),
+  ).slice(0, 10);
+
+  try {
+    const payload = {
+      emails: normalized,
+      ...(uid ? { updatedByUid: uid } : {}),
+      updatedAt: serverTimestamp(),
+    };
+    if (existsInCloud) {
+      await updateDoc(doc(db, 'settings', 'staff'), payload);
+    } else {
+      await setDoc(doc(db, 'settings', 'staff'), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, existsInCloud ? OperationType.UPDATE : OperationType.CREATE, 'settings/staff');
+  }
+}
+
+export function normalizeLegacyBackupIds(params: {
+  fichas: Ficha[];
+  servicos: Servico[];
+}): { fichas: Ficha[]; servicos: Servico[] } {
+  const servicos = (params.servicos || [])
+    .filter((s) => s && Number(s.id) !== 0)
+    .map((s) => ({
+      ...s,
+      id: Math.abs(Math.floor(Number(s.id))),
+    }));
+
+  const fichas = (params.fichas || [])
+    .filter((f) => f && Number(f.id) !== 0)
+    .map((f) => ({
+      ...f,
+      id: Math.abs(Math.floor(Number(f.id))),
+      ...(f._serviceId !== undefined && Number(f._serviceId) !== 0
+        ? { _serviceId: Math.abs(Math.floor(Number(f._serviceId))) }
+        : {}),
+    }));
+
+  return { fichas, servicos };
+}
+
+export function parseJsonBackupInput(rawInput: unknown): {
+  fichas: Ficha[];
+  servicos: Servico[];
+  clientesObs: Record<string, string>;
+  tasks?: TasksState;
+} {
+  let parsed: unknown = rawInput;
+  if (typeof rawInput === 'string') {
+    const trimmed = rawInput.trim();
+    if (!trimmed) throw new Error('Cole o conteúdo JSON antes de importar.');
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      try {
+        parsed = JSON.parse(`${trimmed}\n}`);
+      } catch {
+        parsed = JSON.parse(`${trimmed}\n}}`);
+      }
+    }
+  }
+
+  if (Array.isArray(parsed)) {
+    return { fichas: parsed as Ficha[], servicos: [], clientesObs: {} };
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Formato JSON inválido.');
+  }
+
+  let root = parsed as Record<string, unknown>;
+  if (root.record && typeof root.record === 'object') {
+    root = root.record as Record<string, unknown>;
+  }
+  if (root.data && typeof root.data === 'object' && !Array.isArray(root.data)) {
+    root = root.data as Record<string, unknown>;
+  }
+
+  const fichas = Array.isArray(root.fichas) ? (root.fichas as Ficha[]) : [];
+  const servicos = Array.isArray(root.servicos) ? (root.servicos as Servico[]) : [];
+  const clientesObs =
+    root.clientesObs && typeof root.clientesObs === 'object' && !Array.isArray(root.clientesObs)
+      ? (root.clientesObs as Record<string, string>)
+      : {};
+  const tasks =
+    root.tasks && typeof root.tasks === 'object'
+      ? {
+          alta: Array.isArray((root.tasks as Partial<TasksState>).alta)
+            ? ((root.tasks as Partial<TasksState>).alta ?? [])
+            : [],
+          media: Array.isArray((root.tasks as Partial<TasksState>).media)
+            ? ((root.tasks as Partial<TasksState>).media ?? [])
+            : [],
+          baixa: Array.isArray((root.tasks as Partial<TasksState>).baixa)
+            ? ((root.tasks as Partial<TasksState>).baixa ?? [])
+            : [],
+        }
+      : undefined;
+
+  if (fichas.length === 0 && servicos.length === 0 && Object.keys(clientesObs).length === 0) {
+    throw new Error('Nenhuma ficha ou serviço encontrado nesse JSON.');
+  }
+
+  return { fichas, servicos, clientesObs, tasks };
+}
+
+export async function fetchJsonBinOrWorkerPayload(params: {
+  urlOrBinId: string;
+  apiKey?: string;
+  keyType?: 'master' | 'access';
+}): Promise<ReturnType<typeof parseJsonBackupInput>> {
+  const input = params.urlOrBinId.trim();
+  const key = (params.apiKey || '').trim();
+  const keyType = params.keyType === 'access' ? 'access' : 'master';
+
+  if (!input) {
+    throw new Error('Informe o link do JSONBin, o Bin ID ou a URL do Worker.');
+  }
+
+  const jsonBinMatch =
+    input.match(/api\.jsonbin\.io\/v\d+\/b\/([a-zA-Z0-9_-]{10,64})/i) ||
+    (/^([a-zA-Z0-9_-]{10,64})$/.test(input) ? [input, input] : null);
+
+  if (jsonBinMatch) {
+    const binId = jsonBinMatch[1];
+
+    // 1. Try local Express proxy first if an API key was entered (useful in dev/Node mode)
+    if (key) {
+      try {
+        const proxyRes = await fetch(`/api/jsonbin/${encodeURIComponent(binId)}`, {
+          method: 'GET',
+          headers: { 'X-Master-Key': key, 'X-Key-Type': keyType },
+        });
+        const ct = proxyRes.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const body = (await proxyRes.json()) as { record?: unknown; error?: string };
+          if (proxyRes.ok && body.record !== undefined) {
+            return parseJsonBackupInput(body.record);
+          }
+          if (!proxyRes.ok && proxyRes.status !== 404) {
+            throw new Error(body.error || `Erro HTTP ${proxyRes.status} ao consultar JSONBin.`);
+          }
+        }
+      } catch (err) {
+        if (err instanceof Error && /401|403|404|autorizada|Cofre|Formato/i.test(err.message)) {
+          throw err;
+        }
+      }
+    }
+
+    // 2. Direct fetch to JSONBin (works for public bins OR CORS-enabled bins with key)
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (key) {
+      headers[keyType === 'access' ? 'X-Access-Key' : 'X-Master-Key'] = key;
+    }
+
+    const directRes = await fetch(`https://api.jsonbin.io/v3/b/${encodeURIComponent(binId)}/latest`, {
+      method: 'GET',
+      headers,
+    });
+    if (!directRes.ok) {
+      if (directRes.status === 401 || directRes.status === 403) {
+        throw new Error(
+          'Este cofre JSONBin exige chave de acesso (401/403). Informe sua X-Master-Key ou X-Access-Key, ou cole o JSON diretamente na caixa abaixo.',
+        );
+      }
+      throw new Error(`Erro HTTP ${directRes.status} ao acessar o JSONBin.`);
+    }
+    const json = await directRes.json();
+    return parseJsonBackupInput(json);
+  }
+
+  // 3. Custom Cloudflare Worker / JSON endpoint
+  let targetUrl = input;
+  if (!/^https?:\/\//i.test(targetUrl)) {
+    targetUrl = `https://${targetUrl}`;
+  }
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (key) {
+    headers[keyType === 'access' ? 'X-Access-Key' : 'X-Master-Key'] = key;
+  }
+
+  const res = await fetch(targetUrl, { method: 'GET', headers });
+  if (!res.ok) {
+    throw new Error(`Erro HTTP ${res.status} ao consultar a URL informada.`);
+  }
+  const text = await res.text();
+  return parseJsonBackupInput(text);
+}
+
+export async function migrateBackupToFirestore(params: {
+  fichas: Ficha[];
+  servicos: Servico[];
+  clientesObs: Record<string, string>;
+  tasks: TasksState;
+  existingFichaIds: Set<number>;
+  existingServicoIds: Set<number>;
+  existingObsKeys: Set<string>;
+  existingTaskIds: Set<number>;
+  uid?: string;
+}): Promise<{ count: number }> {
+  const normalized = normalizeLegacyBackupIds({ fichas: params.fichas, servicos: params.servicos });
+  const opMap = new Map<string, { ref: ReturnType<typeof doc>; data: Record<string, unknown>; isUpdate: boolean }>();
+
+  for (const f of normalized.fichas) {
+    if (!f.id || f.id <= 0) continue;
+    if (f.foto && f.foto.startsWith('data:image/')) {
+      saveLocalPhoto('ficha', f.id, f.foto);
+    }
+    const exists = params.existingFichaIds.has(f.id);
+    opMap.set(`fichas/${f.id}`, {
+      ref: doc(db, 'fichas', String(f.id)),
+      data: buildFirestoreFichaPayload(f, { mode: exists ? 'portal-update' : 'portal-create', uid: params.uid }),
+      isUpdate: exists,
+    });
+  }
+
+  for (const s of normalized.servicos) {
+    if (!s.id || s.id <= 0) continue;
+    if (s.foto && s.foto.startsWith('data:image/')) {
+      saveLocalPhoto('srv', s.id, s.foto);
+    }
+    const exists = params.existingServicoIds.has(s.id);
+    opMap.set(`servicos/${s.id}`, {
+      ref: doc(db, 'servicos', String(s.id)),
+      data: buildFirestoreServicoPayload(s, exists ? 'update' : 'create', params.uid),
+      isUpdate: exists,
+    });
+  }
+
+  for (const [k, note] of Object.entries(params.clientesObs || {})) {
+    if (!k.trim()) continue;
+    const docId = clientKeyToDocId(k);
+    const exists = params.existingObsKeys.has(k);
+    opMap.set(`clientesObs/${docId}`, {
+      ref: doc(db, 'clientesObs', docId),
+      data: {
+        clientKey: clip(k, 300),
+        note: clip(note, 3000),
+        ...(params.uid ? { updatedByUid: params.uid } : {}),
+        ...(exists ? {} : { createdAt: serverTimestamp() }),
+        updatedAt: serverTimestamp(),
+      },
+      isUpdate: exists,
+    });
+  }
+
+  (['alta', 'media', 'baixa'] as const).forEach((priority) => {
+    for (const t of params.tasks?.[priority] || []) {
+      const cleanTaskId = Math.abs(Math.floor(Number(t.id) || 0));
+      if (!cleanTaskId || !t.texto?.trim()) continue;
+      const exists = params.existingTaskIds.has(cleanTaskId);
+      opMap.set(`tasks/${cleanTaskId}`, {
+        ref: doc(db, 'tasks', String(cleanTaskId)),
+        data: {
+          id: cleanTaskId,
+          priority,
+          texto: clip(t.texto, 300),
+          feito: Boolean(t.feito),
+          ...(params.uid ? { updatedByUid: params.uid } : {}),
+          ...(exists ? {} : { createdAt: serverTimestamp() }),
+          updatedAt: serverTimestamp(),
+        },
+        isUpdate: exists,
+      });
+    }
+  });
+
+  const ops = Array.from(opMap.values());
+  const CHUNK_SIZE = 400;
+  try {
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      const slice = ops.slice(i, i + CHUNK_SIZE);
+      for (const op of slice) {
+        if (op.isUpdate) batch.update(op.ref, op.data);
+        else batch.set(op.ref, op.data);
+      }
+      await batch.commit();
+    }
+    return { count: ops.length };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'migration');
+  }
+}
+
+export interface PortalSnapshotCallbacks {
+  onFichas: (fichas: Ficha[], ids: Set<number>, isFirst: boolean) => void;
+  onServicos: (servicos: Servico[], ids: Set<number>) => void;
+  onClientesObs: (obs: Record<string, string>, keys: Set<string>) => void;
+  onTasks: (tasks: TasksState, ids: Set<number>, hasDocs: boolean) => void;
+  onAppSettings: (cfg: Partial<AppConfig> | null, exists: boolean) => void;
+  onStaffSettings: (emails: string[], exists: boolean) => void;
+  onPermissionDenied: () => void;
+  onError: (msg: string) => void;
+}
+
+export function subscribePortalFirestore(cb: PortalSnapshotCallbacks): Unsubscribe {
+  const unsubs: Unsubscribe[] = [];
+  let firstFichas = true;
+
+  const handleSnapErr = (err: unknown, op: OperationType, path: string) => {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    if (rawMsg.toLowerCase().includes('permission')) {
+      cb.onPermissionDenied();
+      return;
+    }
+    cb.onError(rawMsg);
+    try {
+      handleFirestoreError(err, op, path);
+    } catch {
+      // Logged via handleFirestoreError
+    }
+  };
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'fichas'), limit(500)),
+      (snap) => {
+        const photos = loadLocalPhotosMap();
+        const ids = new Set<number>();
+        const list = snap.docs.map((d) => {
+          const item = hydrateFichaFromFirestore(d.data() as Record<string, unknown>, photos);
+          ids.add(item.id);
+          return item;
+        });
+        list.sort((a, b) => a.id - b.id);
+        cb.onFichas(list, ids, firstFichas);
+        firstFichas = false;
+      },
+      (err) => handleSnapErr(err, OperationType.LIST, 'fichas'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'servicos'), limit(500)),
+      (snap) => {
+        const photos = loadLocalPhotosMap();
+        const ids = new Set<number>();
+        const list = snap.docs.map((d) => {
+          const raw = d.data() as Servico;
+          ids.add(Number(raw.id));
+          return {
+            ...raw,
+            id: Number(raw.id),
+            dataInicio: normalizeDateISO(raw.dataInicio) || raw.dataInicio,
+            dataFim: normalizeDateISO(raw.dataFim) || raw.dataFim,
+            dataPagamento: normalizeDateISO(raw.dataPagamento) || raw.dataPagamento,
+            foto: raw.foto || photos[`srv:${raw.id}`] || '',
+          };
+        });
+        list.sort((a, b) => a.id - b.id);
+        cb.onServicos(list, ids);
+      },
+      (err) => handleSnapErr(err, OperationType.LIST, 'servicos'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'clientesObs'), limit(500)),
+      (snap) => {
+        const out: Record<string, string> = {};
+        const keys = new Set<string>();
+        for (const d of snap.docs) {
+          const data = d.data() as { clientKey?: string; note?: string };
+          if (data.clientKey) {
+            out[data.clientKey] = data.note || '';
+            keys.add(data.clientKey);
+          }
+        }
+        cb.onClientesObs(out, keys);
+      },
+      (err) => handleSnapErr(err, OperationType.LIST, 'clientesObs'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'tasks'), limit(300)),
+      (snap) => {
+        const ids = new Set<number>();
+        if (snap.empty) {
+          cb.onTasks(DEFAULT_TASKS, ids, false);
+          return;
+        }
+        const grouped: TasksState = { alta: [], media: [], baixa: [] };
+        for (const d of snap.docs) {
+          const t = d.data() as { id: number; priority: TaskPriority; texto: string; feito: boolean };
+          ids.add(Number(t.id));
+          if (grouped[t.priority]) {
+            grouped[t.priority].push({ id: Number(t.id), texto: t.texto, feito: Boolean(t.feito) });
+          }
+        }
+        (['alta', 'media', 'baixa'] as const).forEach((p) => {
+          grouped[p].sort((a, b) => a.id - b.id);
+        });
+        cb.onTasks(grouped, ids, true);
+      },
+      (err) => handleSnapErr(err, OperationType.LIST, 'tasks'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'settings', 'app'),
+      (snap) => {
+        if (!snap.exists()) {
+          cb.onAppSettings(null, false);
+          return;
+        }
+        const d = snap.data() as Partial<AppConfig>;
+        cb.onAppSettings(
+          {
+            defaultDiaria: d.defaultDiaria ?? DEFAULT_APP_CONFIG.defaultDiaria,
+            defaultPetloveTaxa: 0,
+            defaultTipoServico: d.defaultTipoServico === 'petlove' ? 'petlove' : 'particular',
+            lockEnabled: Boolean(d.lockEnabled),
+            passcodeHash: d.passcodeHash || '',
+          },
+          true,
+        );
+      },
+      (err) => handleSnapErr(err, OperationType.GET, 'settings/app'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'settings', 'staff'),
+      (snap) => {
+        if (!snap.exists()) {
+          cb.onStaffSettings([], false);
+          return;
+        }
+        const d = snap.data() as { emails?: string[] };
+        cb.onStaffSettings(Array.isArray(d.emails) ? d.emails : [], true);
+      },
+      (err) => handleSnapErr(err, OperationType.GET, 'settings/staff'),
+    ),
+  );
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
+}
