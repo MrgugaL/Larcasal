@@ -55,6 +55,15 @@ export interface AdditionalPet {
   castrado?: string;
 }
 
+export interface PagamentoItem {
+  id: string;
+  valor: number;
+  forma: string;
+  data: string;
+  pagador?: string;
+  obs?: string;
+}
+
 export interface Ficha extends PetData {
   id: number;
   num: string;
@@ -106,6 +115,7 @@ export interface Ficha extends PetData {
   valorPago?: number;
   dataPagamento?: string;
   formaPagamento?: string;
+  pagamentos?: PagamentoItem[];
   status: FichaStatus;
   autoCheckin?: boolean;
   dataCancelamento?: string;
@@ -134,6 +144,7 @@ export interface Servico {
   valorPago?: number;
   dataPagamento?: string;
   formaPagamento?: string;
+  pagamentos?: PagamentoItem[];
   _syncUpdatedAt?: number;
 }
 

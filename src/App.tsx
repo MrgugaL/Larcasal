@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Calendar,
+  ChevronRight,
   Cloud,
   Download,
   ExternalLink,
@@ -10,11 +11,14 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  Menu,
   PawPrint,
   RefreshCw,
   Settings,
   ShieldAlert,
+  Sparkles,
   Users,
+  X,
 } from 'lucide-react';
 import { CalendarView } from './components/CalendarView';
 import { ClientIntakeForm } from './components/ClientIntakeForm';
@@ -27,7 +31,7 @@ import { ImportView } from './components/ImportView';
 import { Modals, type ModalState } from './components/Modals';
 import { INITIAL_JSONBIN_SEED } from './data/initialJsonBinSeed';
 import { OWNER_ADMIN_EMAIL, auth, logOut, signInWithGoogle, testConnection } from './firebase';
-import type { AppConfig, Ficha, Servico, SyncStatus, TabId, TasksState } from './types';
+import type { AppConfig, Ficha, PagamentoItem, Servico, SyncStatus, TabId, TasksState } from './types';
 import {
   CloudflareAuthError,
   checkCloudflareHealth,
@@ -60,7 +64,7 @@ import {
   subscribePortalFirestore,
   syncTasksToFirestore,
 } from './utils/firestoreSync';
-import { calcFicha, calcNights, getTodayISO, normalizeDateISO } from './utils/petHelpers';
+import { calcFicha, calcNights, getPaymentsList, getTodayISO, normalizeDateISO, summarizePayments } from './utils/petHelpers';
 import {
   DEFAULT_TASKS,
   STORAGE_KEYS,
@@ -99,6 +103,8 @@ export default function App() {
   const [staffEmails, setStaffEmails] = useState<string[]>([]);
 
   const [activeTab, setActiveTab] = useState<TabId>('home');
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [recentClientFicha, setRecentClientFicha] = useState<{ id: number; petNome: string; ownerNome: string } | null>(null);
   const [modal, setModal] = useState<ModalState>({ kind: 'none' });
   const [toast, setToast] = useState<string | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
@@ -168,6 +174,11 @@ export default function App() {
             (f) => !prevFichaIdsRef.current.has(f.id) && f.source === 'client_form',
           );
           if (newClient) {
+            setRecentClientFicha({
+              id: newClient.id,
+              petNome: newClient.petNome || 'Pet',
+              ownerNome: newClient.ownerNome || 'Tutor',
+            });
             showToast(`Nova ficha recebida do cliente: ${newClient.petNome || 'Pet'}!`);
           }
         }
@@ -277,6 +288,11 @@ export default function App() {
             (f) => !prevFichaIdsRef.current.has(f.id) && f.source === 'client_form',
           );
           if (newClient) {
+            setRecentClientFicha({
+              id: newClient.id,
+              petNome: newClient.petNome || 'Pet',
+              ownerNome: newClient.ownerNome || 'Tutor',
+            });
             showToast(`Nova ficha recebida do cliente: ${newClient.petNome || 'Pet'}!`);
           }
         }
@@ -446,12 +462,45 @@ export default function App() {
       updated = { ...target, status: 'active', dataCancelamento: '', dataCheckout: '' };
     } else {
       const c = calcFicha(target);
+      const summary = summarizePayments(c.liquido, target);
+      const existingList = getPaymentsList(target);
+      const payDate = target.dataPagamento || getTodayISO();
+      const payForma = target.formaPagamento || summary.formasResumo || 'Pix';
+      let nextPagamentos: PagamentoItem[];
+      if (existingList.length > 0 && summary.saldoRestante > 0.01) {
+        nextPagamentos = [
+          ...existingList,
+          {
+            id: `pg-${Date.now()}`,
+            valor: Number(summary.saldoRestante.toFixed(2)),
+            forma: payForma,
+            data: payDate,
+            pagador: target.ownerNome || '',
+            obs: 'Quitação',
+          },
+        ];
+      } else if (existingList.length > 0) {
+        nextPagamentos = existingList;
+      } else {
+        nextPagamentos = [
+          {
+            id: 'pg-1',
+            valor: Number(c.liquido.toFixed(2)),
+            forma: payForma,
+            data: payDate,
+            pagador: target.ownerNome || '',
+          },
+        ];
+      }
+      const nextPaidTotal = nextPagamentos.reduce((acc, p) => acc + (Number(p.valor) || 0), 0);
       updated = {
         ...target,
         pagamentoRealizado: true,
         pagamentoAdiantado: false,
-        valorPago: c.liquido,
-        dataPagamento: target.dataPagamento || getTodayISO(),
+        valorPago: Number(Math.max(c.liquido, nextPaidTotal).toFixed(2)),
+        dataPagamento: payDate,
+        formaPagamento: payForma,
+        pagamentos: nextPagamentos,
       };
     }
 
@@ -466,8 +515,10 @@ export default function App() {
               ...linkedSrv,
               pagamentoRealizado: true,
               pagamentoAdiantado: false,
-              valorPago: linkedSrv.valor,
-              dataPagamento: linkedSrv.dataPagamento || getTodayISO(),
+              valorPago: updated.valorPago,
+              dataPagamento: updated.dataPagamento,
+              formaPagamento: updated.formaPagamento,
+              pagamentos: updated.pagamentos,
             };
             await saveServicoToCloudflare(activeWorkerUrl, user, updatedSrv);
             setServicos((prev) => prev.map((s) => (s.id === updatedSrv.id ? updatedSrv : s)));
@@ -483,8 +534,10 @@ export default function App() {
                 ...linkedSrv,
                 pagamentoRealizado: true,
                 pagamentoAdiantado: false,
-                valorPago: linkedSrv.valor,
-                dataPagamento: linkedSrv.dataPagamento || getTodayISO(),
+                valorPago: updated.valorPago,
+                dataPagamento: updated.dataPagamento,
+                formaPagamento: updated.formaPagamento,
+                pagamentos: updated.pagamentos,
               },
               true,
               user?.uid,
@@ -551,6 +604,7 @@ export default function App() {
           valorPago: Number(normSrv.valorPago || 0),
           dataPagamento: normSrv.dataPagamento || '',
           formaPagamento: normSrv.formaPagamento || '',
+          pagamentos: getPaymentsList(normSrv),
           status: 'active',
           petsAdicionaisData: [],
         };
@@ -616,6 +670,7 @@ export default function App() {
         valorPago: Number(normSrv.valorPago || 0),
         dataPagamento: normSrv.dataPagamento || '',
         formaPagamento: normSrv.formaPagamento || '',
+        pagamentos: getPaymentsList(normSrv),
         status: existingShadow?.status || 'active',
         ownerNome: existingShadow?.ownerNome || (normSrv.contato ? 'Cliente Serviço' : ''),
         ownerTel: normSrv.contato || '',
@@ -718,7 +773,7 @@ export default function App() {
       source: 'portal',
       categoriaServico: 'hospedagem',
       tipoServico: config.defaultTipoServico,
-      comissaoPetlove: 0,
+      comissaoPetlove: config.defaultTipoServico === 'petlove' ? config.defaultPetloveTaxa || 0 : 0,
       petNome: String(d.petNome || firstPet.petNome || ''),
       petEspecie: String(d.petEspecie || firstPet.petEspecie || ''),
       petRaca: String(d.petRaca || firstPet.petRaca || ''),
@@ -1020,7 +1075,7 @@ export default function App() {
       source: 'portal',
       categoriaServico: 'hospedagem',
       tipoServico: config.defaultTipoServico,
-      comissaoPetlove: 0,
+      comissaoPetlove: config.defaultTipoServico === 'petlove' ? config.defaultPetloveTaxa || 0 : 0,
       petNome: '',
       ownerNome: '',
       ownerTel: '',
@@ -1165,14 +1220,34 @@ export default function App() {
     { id: 'config', label: 'Config', icon: <Settings className="h-4 w-4" /> },
   ];
 
+  const mobilePrimaryTabs: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
+    { id: 'home', label: 'Início', icon: <Home className="h-5 w-5" /> },
+    { id: 'db', label: `Fichas (${activeBadgeCount})`, icon: <FileText className="h-5 w-5" /> },
+    { id: 'cal', label: 'Agenda', icon: <Calendar className="h-5 w-5" /> },
+    { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="h-5 w-5" /> },
+  ];
+
+  const mobileDrawerTabs: Array<{ id: TabId; label: string; desc: string; icon: React.ReactNode }> = [
+    { id: 'clients', label: 'Clientes', desc: 'Histórico por tutor e anotações', icon: <Users className="h-5 w-5" /> },
+    { id: 'import', label: 'Importar Ficha', desc: 'Colar código IMPORT:: do formulário', icon: <Download className="h-5 w-5" /> },
+    { id: 'config', label: 'Configurações', desc: 'Diária, taxa Pet Love, nuvem e equipe', icon: <Settings className="h-5 w-5" /> },
+  ];
+
+  const isDrawerTabActive = activeTab === 'clients' || activeTab === 'import' || activeTab === 'config';
+
+  const selectTab = (tab: TabId) => {
+    setActiveTab(tab);
+    setMoreMenuOpen(false);
+  };
+
   return (
-    <div className="min-h-screen bg-[#F8F3ED] pb-20 md:pb-8">
+    <div className="min-h-screen bg-[#F8F3ED] pb-24 md:pb-8">
       <header className="sticky top-0 z-30 border-b border-[#E6DFD5] bg-[#3D2618] text-white">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-6 px-4">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-3 sm:px-4 md:gap-6">
           <button
             type="button"
-            onClick={() => setActiveTab('home')}
-            className="shrink-0 whitespace-nowrap font-display text-xl font-bold tracking-tight text-white"
+            onClick={() => selectTab('home')}
+            className="shrink-0 whitespace-nowrap font-display text-lg font-bold tracking-tight text-white sm:text-xl"
           >
             Lar Casal Pet
           </button>
@@ -1182,7 +1257,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => selectTab(item.id)}
                 className={`min-h-[40px] shrink-0 whitespace-nowrap border-b-2 px-1 text-sm font-medium transition-colors ${
                   activeTab === item.id
                     ? 'border-[#D36F44] text-white'
@@ -1198,19 +1273,57 @@ export default function App() {
             type="button"
             onClick={() => void handleCheckCloud()}
             disabled={syncStatus.state === 'syncing' || cloudLoading}
-            className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#D36F44] px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#D36F44] px-3 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60 sm:min-h-[40px] sm:px-3.5"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncStatus.state === 'syncing' || cloudLoading ? 'animate-spin' : ''}`} />
-            {syncStatus.state === 'syncing' || cloudLoading
-              ? 'Conectando'
-              : isCloudflareMode
-                ? 'Cloudflare D1'
-                : 'Nuvem Ativa'}
+            <span>
+              {syncStatus.state === 'syncing' || cloudLoading
+                ? 'Conectando'
+                : isCloudflareMode
+                  ? 'Cloudflare D1'
+                  : 'Nuvem Ativa'}
+            </span>
           </button>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-6">
+      <main className="mx-auto max-w-6xl px-3 py-4 sm:px-4 sm:py-6">
+        {recentClientFicha && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#D36F44]/50 bg-[#FFF8F3] px-4 py-3 text-sm text-[#3D2618] shadow-xs">
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#D36F44] text-white">
+                <Sparkles className="h-4 w-4" />
+              </span>
+              <div>
+                <div className="font-bold">Nova ficha recebida do cliente!</div>
+                <div className="text-xs text-[#7A6052]">
+                  Pet: <strong className="text-[#3D2618]">{recentClientFicha.petNome}</strong> · Tutor:{' '}
+                  {recentClientFicha.ownerNome}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setModal({ kind: 'ficha-view', fichaId: recentClientFicha.id });
+                  setRecentClientFicha(null);
+                }}
+                className="min-h-[38px] rounded-xl bg-[#3D2618] px-3.5 py-1.5 text-xs font-semibold text-white hover:opacity-90"
+              >
+                Abrir Ficha
+              </button>
+              <button
+                type="button"
+                onClick={() => setRecentClientFicha(null)}
+                aria-label="Fechar aviso"
+                className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#E6DFD5] bg-white text-[#7A6052] hover:text-[#3D2618]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
         {activeTab === 'home' && (
           <HomeView
             fichas={fichas}
@@ -1303,24 +1416,86 @@ export default function App() {
         )}
       </main>
 
-      <nav className="fixed bottom-0 left-0 right-0 z-30 flex h-14 items-center overflow-x-auto border-t border-[#E6DFD5] bg-white/95 backdrop-blur-md md:hidden">
-        {navItems.map((item) => {
-          const active = activeTab === item.id;
+      <nav className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-5 border-t border-[#E6DFD5] bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden">
+        {mobilePrimaryTabs.map((item) => {
+          const active = activeTab === item.id && !moreMenuOpen;
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => setActiveTab(item.id)}
-              className={`flex min-h-[44px] min-w-[68px] flex-1 flex-col items-center justify-center gap-0.5 whitespace-nowrap px-1 text-[10px] font-semibold ${
+              onClick={() => selectTab(item.id)}
+              className={`flex min-h-[56px] flex-col items-center justify-center gap-1 px-1 text-[11px] font-semibold transition-colors ${
                 active ? 'text-[#D36F44]' : 'text-[#7A6052]'
               }`}
             >
               {item.icon}
-              <span>{item.id === 'db' ? `Fichas (${activeBadgeCount})` : item.label}</span>
+              <span className="truncate max-w-full">{item.id === 'db' ? `Fichas (${activeBadgeCount})` : item.label}</span>
             </button>
           );
         })}
+        <button
+          type="button"
+          onClick={() => setMoreMenuOpen((prev) => !prev)}
+          className={`flex min-h-[56px] flex-col items-center justify-center gap-1 px-1 text-[11px] font-semibold transition-colors ${
+            moreMenuOpen || isDrawerTabActive ? 'text-[#D36F44]' : 'text-[#7A6052]'
+          }`}
+        >
+          <Menu className="h-5 w-5" />
+          <span>Mais</span>
+        </button>
       </nav>
+
+      {moreMenuOpen && (
+        <div
+          className="fixed inset-0 z-40 flex items-end bg-[#3D2618]/50 backdrop-blur-[1px] md:hidden"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMoreMenuOpen(false);
+          }}
+        >
+          <div className="w-full rounded-t-3xl border-t border-[#E6DFD5] bg-white px-4 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-2xl">
+            <div className="mx-auto mb-3 h-1.5 w-12 rounded-full bg-[#E6DFD5]" />
+            <div className="mb-3 flex items-center justify-between px-1">
+              <span className="font-display text-lg font-bold text-[#3D2618]">Mais Opções</span>
+              <button
+                type="button"
+                onClick={() => setMoreMenuOpen(false)}
+                aria-label="Fechar menu"
+                className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#E6DFD5] text-[#3D2618]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-2">
+              {mobileDrawerTabs.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => selectTab(item.id)}
+                    className={`flex min-h-[54px] w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left transition-colors ${
+                      active
+                        ? 'border-[#D36F44] bg-[#FFF8F3] text-[#D36F44]'
+                        : 'border-[#E6DFD5] bg-[#F8F3ED] text-[#3D2618]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-[#D36F44] shadow-2xs">
+                        {item.icon}
+                      </span>
+                      <div>
+                        <div className="text-sm font-bold">{item.label}</div>
+                        <div className="text-xs text-[#7A6052]">{item.desc}</div>
+                      </div>
+                    </div>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-[#7A6052]" />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       <Modals
         modal={modal}

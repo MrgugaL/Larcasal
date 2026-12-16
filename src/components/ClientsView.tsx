@@ -71,11 +71,11 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ fichas, config, onOpen
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#E6DFD5] bg-[#F4DFD5] text-[#D36F44]">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#E6DFD5] bg-[#F4DFD5] text-[#D36F44]">
             <Users className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="font-display text-3xl font-bold text-[#3D2618]">Meus Clientes</h1>
+            <h1 className="font-display text-2xl font-bold text-[#3D2618] sm:text-3xl">Meus Clientes</h1>
             <p className="text-xs text-[#7A6052]">
               {clients.length} {clients.length === 1 ? 'cliente cadastrado' : 'clientes cadastrados'}
             </p>
@@ -105,9 +105,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ fichas, config, onOpen
               key={c.key}
               type="button"
               onClick={() => onOpenClient(c.key)}
-              className="boutique-card group flex w-full items-center gap-4 p-4 text-left transition-all hover:border-[#D36F44] hover:shadow-md"
+              className="boutique-card group flex w-full items-center gap-3 p-3.5 text-left transition-all hover:border-[#D36F44] hover:shadow-md sm:gap-4 sm:p-4"
             >
-              <div className="flex h-15 w-15 shrink-0 items-center justify-center overflow-hidden rounded-2xl border-2 border-[#E6DFD5] bg-[#F4DFD5] font-display text-xl font-bold text-[#3D2618]">
+              <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl border-2 border-[#E6DFD5] bg-[#F4DFD5] font-display text-xl font-bold text-[#3D2618] sm:h-15 sm:w-15">
                 {c.latestPhoto ? (
                   <img
                     src={c.latestPhoto}
@@ -120,7 +120,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ fichas, config, onOpen
                 )}
               </div>
               <div className="min-w-0 flex-1">
-                <div className="font-display text-2xl font-bold leading-tight text-[#3D2618]">
+                <div className="truncate font-display text-xl font-bold leading-tight text-[#3D2618] sm:text-2xl">
                   {c.latestPetName || c.nome}
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[#7A6052]">

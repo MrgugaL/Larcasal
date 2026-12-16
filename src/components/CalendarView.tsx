@@ -47,6 +47,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 }) => {
   const [calDate, setCalDate] = useState(() => new Date());
   const [monthFilter, setMonthFilter] = useState<'all' | ServiceCategory>('all');
+  const [selectedDateStr, setSelectedDateStr] = useState<string>(() => getTodayISO());
 
   const year = calDate.getFullYear();
   const month = calDate.getMonth();
@@ -193,17 +194,17 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="font-display text-3xl font-bold text-[#3D2618] capitalize">
+        <h1 className="font-display text-2xl font-bold text-[#3D2618] capitalize sm:text-3xl">
           {MESES[month]} {year}
         </h1>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           <select
             value={currentJumpVal}
             onChange={(e) => {
               const [m, y] = e.target.value.split('/');
               setCalDate(new Date(parseInt(y, 10), parseInt(m, 10) - 1, 1));
             }}
-            className="min-h-[44px] rounded-xl border border-[#E6DFD5] bg-white px-3 py-2 text-sm font-semibold text-[#3D2618] outline-none focus:border-[#D36F44]"
+            className="min-h-[42px] flex-1 rounded-xl border border-[#E6DFD5] bg-white px-3 py-2 text-sm font-semibold text-[#3D2618] outline-none focus:border-[#D36F44] sm:min-h-[44px] sm:flex-none"
           >
             {jumpOptions.map((o) => (
               <option key={o.value} value={o.value}>
@@ -211,33 +212,38 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               </option>
             ))}
           </select>
+          <div className="grid w-full grid-cols-3 gap-1.5 sm:flex sm:w-auto sm:gap-2">
+            <button
+              type="button"
+              onClick={() => setCalDate(new Date(year, month - 1, 1))}
+              className="inline-flex min-h-[42px] items-center justify-center gap-1 rounded-xl border border-[#E6DFD5] bg-white px-2.5 py-2 text-xs font-semibold text-[#3D2618] hover:border-[#3D2618] sm:min-h-[44px] sm:px-3.5 sm:text-sm"
+            >
+              <ChevronLeft className="h-4 w-4" />
+              Anterior
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCalDate(new Date());
+                setSelectedDateStr(getTodayISO());
+              }}
+              className="min-h-[42px] rounded-xl border border-[#E6DFD5] bg-white px-2.5 py-2 text-xs font-semibold text-[#3D2618] hover:border-[#3D2618] sm:min-h-[44px] sm:px-3.5 sm:text-sm"
+            >
+              Hoje
+            </button>
+            <button
+              type="button"
+              onClick={() => setCalDate(new Date(year, month + 1, 1))}
+              className="inline-flex min-h-[42px] items-center justify-center gap-1 rounded-xl border border-[#E6DFD5] bg-white px-2.5 py-2 text-xs font-semibold text-[#3D2618] hover:border-[#3D2618] sm:min-h-[44px] sm:px-3.5 sm:text-sm"
+            >
+              Próximo
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
           <button
             type="button"
-            onClick={() => setCalDate(new Date(year, month - 1, 1))}
-            className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-[#E6DFD5] bg-white px-3.5 py-2 text-sm font-semibold text-[#3D2618] hover:border-[#3D2618]"
-          >
-            <ChevronLeft className="h-4 w-4" />
-            Anterior
-          </button>
-          <button
-            type="button"
-            onClick={() => setCalDate(new Date())}
-            className="min-h-[44px] rounded-xl border border-[#E6DFD5] bg-white px-3.5 py-2 text-sm font-semibold text-[#3D2618] hover:border-[#3D2618]"
-          >
-            Hoje
-          </button>
-          <button
-            type="button"
-            onClick={() => setCalDate(new Date(year, month + 1, 1))}
-            className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-[#E6DFD5] bg-white px-3.5 py-2 text-sm font-semibold text-[#3D2618] hover:border-[#3D2618]"
-          >
-            Próximo
-            <ChevronRight className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenService(null, getTodayISO())}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#D36F44] px-4 py-2 text-sm font-semibold text-white hover:opacity-90"
+            onClick={() => onOpenService(null, selectedDateStr || getTodayISO())}
+            className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl bg-[#D36F44] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 sm:min-h-[44px] sm:w-auto"
           >
             <Plus className="h-4 w-4" />
             Novo Serviço
@@ -388,14 +394,26 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               })),
             ];
 
+            const isSelectedDay = selectedDateStr === dateStr;
             return (
               <div
                 key={dateStr}
-                onClick={() => (chips.length > 0 ? onOpenDayDetails(dateStr) : onOpenService(null, dateStr))}
-                className={`flex min-h-[72px] min-w-0 cursor-pointer flex-col gap-0.5 overflow-hidden rounded-xl border p-1 transition-colors sm:min-h-[96px] sm:gap-1 sm:p-1.5 ${
-                  isToday
-                    ? 'border-[#D36F44] bg-[#F4DFD5]/65'
-                    : 'border-transparent bg-[#F8F3ED] hover:border-[#D36F44] hover:bg-[#F4DFD5]/30'
+                onClick={() => {
+                  setSelectedDateStr(dateStr);
+                  if (typeof window !== 'undefined' && window.innerWidth >= 640) {
+                    if (chips.length > 0) onOpenDayDetails(dateStr);
+                    else onOpenService(null, dateStr);
+                  } else if (isSelectedDay) {
+                    if (chips.length > 0) onOpenDayDetails(dateStr);
+                    else onOpenService(null, dateStr);
+                  }
+                }}
+                className={`flex min-h-[58px] min-w-0 cursor-pointer flex-col gap-0.5 overflow-hidden rounded-xl border p-1 transition-colors sm:min-h-[96px] sm:gap-1 sm:p-1.5 ${
+                  isSelectedDay && !isToday
+                    ? 'border-[#3D2618] bg-white ring-1 ring-[#3D2618]/20 sm:border-transparent sm:bg-[#F8F3ED] sm:ring-0'
+                    : isToday
+                      ? 'border-[#D36F44] bg-[#F4DFD5]/65'
+                      : 'border-transparent bg-[#F8F3ED] hover:border-[#D36F44] hover:bg-[#F4DFD5]/30'
                 }`}
               >
                 <div className="flex items-center justify-between gap-0.5">
@@ -471,6 +489,75 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           <span>Toque em um pet para abrir a ficha ou em um dia para agendar/ver todos</span>
         </div>
       </section>
+
+      {(() => {
+        const selDateObj = new Date(`${selectedDateStr}T12:00:00`);
+        const selFichas = activeFichas.filter((f) => isStayingOnDate(f, selDateObj));
+        const selServs = servicos.filter((s) => isServiceActiveOnDate(s, selDateObj));
+        return (
+          <section className="boutique-card p-4 sm:hidden">
+            <div className="mb-3 flex items-center justify-between gap-2 border-b border-[#E6DFD5] pb-2.5">
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[#D36F44]">
+                  Dia Selecionado
+                </div>
+                <h2 className="font-display text-lg font-bold text-[#3D2618]">
+                  {fmtDateBR(selectedDateStr)}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenService(null, selectedDateStr)}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-[#D36F44] px-3 py-1.5 text-xs font-semibold text-white"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Agendar
+              </button>
+            </div>
+            {selFichas.length === 0 && selServs.length === 0 ? (
+              <p className="py-3 text-center text-xs text-[#7A6052]">
+                Nenhum pet agendado neste dia. Toque em <strong>Agendar</strong> para adicionar.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {selFichas.map((f) => {
+                  const meta = getServiceMeta(getFichaCategory(f));
+                  return (
+                    <button
+                      key={`mob-f-${f.id}`}
+                      type="button"
+                      onClick={() => onOpenFicha(f.id)}
+                      className="flex min-h-[48px] w-full items-center justify-between gap-2 rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] px-3 py-2 text-left"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-bold text-[#3D2618]">{getPetsDisplayName(f)}</div>
+                        <div className="truncate text-xs text-[#7A6052]">
+                          {meta.label} · {f.ownerNome || 'Sem tutor'}
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-xs font-bold text-[#D36F44]">Abrir</span>
+                    </button>
+                  );
+                })}
+                {selServs.map((s) => (
+                  <button
+                    key={`mob-s-${s.id}`}
+                    type="button"
+                    onClick={() => onOpenService(s.id)}
+                    className="flex min-h-[48px] w-full items-center justify-between gap-2 rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] px-3 py-2 text-left"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-bold text-[#3D2618]">{s.petNome}</div>
+                      <div className="truncate text-xs text-[#7A6052]">{getServiceMeta(s.tipo).label}</div>
+                    </div>
+                    <span className="shrink-0 text-xs font-bold text-[#D36F44]">Editar</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       <section className="boutique-card p-5">
         <div className="mb-3 flex items-center gap-2.5 border-b border-[#E6DFD5] pb-3">

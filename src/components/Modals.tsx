@@ -20,7 +20,16 @@ import {
   Utensils,
   X,
 } from 'lucide-react';
-import type { AdditionalPet, AppConfig, ContractType, Ficha, PetData, ServiceCategory, Servico } from '../types';
+import type {
+  AdditionalPet,
+  AppConfig,
+  ContractType,
+  Ficha,
+  PagamentoItem,
+  PetData,
+  ServiceCategory,
+  Servico,
+} from '../types';
 import {
   type CustomChecklistItem,
   ITENS_CACHORRO,
@@ -33,6 +42,7 @@ import {
   fmt,
   fmtDateBR,
   getFichaCategory,
+  getPaymentsList,
   getPetsDisplayName,
   getPetsList,
   getServiceMeta,
@@ -42,6 +52,7 @@ import {
   parseChecklistEntries,
   resizeImageFile,
   serializeChecklistEntries,
+  summarizePayments,
 } from '../utils/petHelpers';
 
 export type ModalState =
@@ -112,14 +123,21 @@ export const Modals: React.FC<ModalsProps> = ({
 }) => {
   if (modal.kind === 'none') return null;
 
+  const isWideModal =
+    modal.kind === 'ficha-view' || modal.kind === 'ficha-edit' || modal.kind === 'client-dossier';
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#3D2618]/60 p-3 backdrop-blur-xs sm:p-5"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#3D2618]/60 p-0 backdrop-blur-xs sm:items-center sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#E6DFD5] bg-white shadow-2xl">
+      <div
+        className={`flex h-[94dvh] w-full flex-col overflow-hidden rounded-t-3xl border border-[#E6DFD5] bg-white shadow-2xl sm:h-auto sm:max-h-[92vh] sm:rounded-2xl ${
+          isWideModal ? 'md:max-w-5xl lg:max-w-6xl' : 'sm:max-w-2xl'
+        }`}
+      >
         {modal.kind === 'ficha-view' && (
           <FichaViewContent
             ficha={fichas.find((f) => f.id === modal.fichaId)}
@@ -171,6 +189,8 @@ export const Modals: React.FC<ModalsProps> = ({
                   pagamentoAdiantado: false,
                   valorPago: 0,
                   dataPagamento: '',
+                  formaPagamento: '',
+                  pagamentos: [],
                 },
                 isNew: true,
               })
@@ -264,6 +284,7 @@ function cloneFichaDraft(original: Ficha): Ficha {
     valorPago: 0,
     dataPagamento: '',
     formaPagamento: '',
+    pagamentos: [],
     agendarLembrete: false,
     status: 'active',
   };
@@ -308,14 +329,13 @@ const FichaViewContent: React.FC<{
   if (!ficha) return null;
 
   const c = calcFicha(ficha);
+  const pay = summarizePayments(c.liquido, ficha);
   const pets = getPetsList(ficha);
   const safePetIdx = Math.min(selectedPetIdx, Math.max(0, pets.length - 1));
   const currentPet = pets[safePetIdx];
   const primaryPet = pets[0];
   const cat = getFichaCategory(ficha);
   const meta = getServiceMeta(cat);
-  const paid = Number(ficha.valorPago) || (ficha.pagamentoRealizado ? c.liquido : 0);
-  const balance = Math.max(0, c.liquido - paid);
 
   const viewTabs: Array<{ id: FichaModalTab; label: string }> = [
     { id: 'pets', label: pets.length > 1 ? `Pets (${pets.length})` : 'Pet' },
@@ -327,24 +347,26 @@ const FichaViewContent: React.FC<{
 
   return (
     <>
-      <div className="boutique-cfg-header flex items-center justify-between px-6 py-4">
+      <div className="boutique-cfg-header flex items-center justify-between px-4 py-3 sm:px-6 sm:py-4">
         <div className="min-w-0">
           <span className="text-[11px] font-bold uppercase tracking-wider text-[#7A6052]">
             Ficha #{ficha.num} · Emitida em {ficha.dataCriacao}
           </span>
-          <h2 className="truncate font-display text-2xl font-bold text-[#3D2618]">{getPetsDisplayName(ficha)}</h2>
+          <h2 className="truncate font-display text-xl font-bold text-[#3D2618] sm:text-2xl">
+            {getPetsDisplayName(ficha)}
+          </h2>
         </div>
         <button
           type="button"
           onClick={onClose}
-          className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-xl text-[#7A6052] hover:bg-[#EFEBE9]"
+          className="flex min-h-[42px] min-w-[42px] shrink-0 items-center justify-center rounded-xl text-[#7A6052] hover:bg-[#EFEBE9]"
           aria-label="Fechar"
         >
           <X className="h-5 w-5" />
         </button>
       </div>
 
-      <div className="flex-1 space-y-4 overflow-y-auto p-6">
+      <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
         {ficha.status === 'cancelled' && (
           <div className="flex items-center gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-xs font-bold text-[#991B1B]">
             <AlertCircle className="h-4 w-4 shrink-0" />
@@ -407,11 +429,24 @@ const FichaViewContent: React.FC<{
               )}
             </div>
           </div>
-          <div className="text-right tabular-nums">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-[#7A6052]">Valor da Estadia</div>
+          <div className="w-full text-left tabular-nums sm:w-auto sm:text-right">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-[#7A6052]">Valor Líquido</div>
             <div className="font-display text-2xl font-bold text-[#D36F44]">{fmt(c.liquido)}</div>
-            <div className={`text-[11px] font-bold ${ficha.pagamentoRealizado ? 'text-[#1E7E48]' : 'text-[#C0392B]'}`}>
-              {ficha.pagamentoRealizado ? 'PAGO' : 'A RECEBER'}
+            {c.comissao > 0 && (
+              <div className="text-[11px] text-[#7A6052]">
+                Bruto {fmt(c.bruto)} · −{c.comissaoPct}% ({fmt(c.comissao)})
+              </div>
+            )}
+            <div
+              className={`text-[11px] font-bold ${
+                pay.pagoIntegral ? 'text-[#1E7E48]' : pay.adiantado ? 'text-[#9A6B16]' : 'text-[#C0392B]'
+              }`}
+            >
+              {pay.pagoIntegral
+                ? 'PAGO'
+                : pay.adiantado
+                  ? `PARCIAL · FALTA ${fmt(pay.saldoRestante)}`
+                  : 'A RECEBER'}
             </div>
           </div>
         </div>
@@ -422,7 +457,7 @@ const FichaViewContent: React.FC<{
               key={t.id}
               type="button"
               onClick={() => setActiveTab(t.id)}
-              className={`min-h-[38px] shrink-0 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+              className={`min-h-[42px] shrink-0 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
                 activeTab === t.id ? 'bg-[#3D2618] text-white shadow-xs' : 'text-[#7A6052] hover:text-[#3D2618]'
               }`}
             >
@@ -598,7 +633,7 @@ const FichaViewContent: React.FC<{
                   <span>
                     Diárias ({ficha.numDias} × {fmt(ficha.valorDiaria)}) · {c.isPL ? 'Pet Love' : 'Particular'}
                   </span>
-                  <strong>{fmt(c.bruto)}</strong>
+                  <strong>{fmt((Number(ficha.numDias) || 0) * (Number(ficha.valorDiaria) || 0))}</strong>
                 </div>
                 {Number(ficha.extraDiaria) > 0 && (
                   <div className="flex items-center justify-between text-xs text-[#7A6052]">
@@ -606,10 +641,20 @@ const FichaViewContent: React.FC<{
                     <strong>{fmt(ficha.extraDiaria)}</strong>
                   </div>
                 )}
+                <div className="flex items-center justify-between text-xs text-[#7A6052]">
+                  <span>Total Bruto</span>
+                  <strong>{fmt(c.bruto)}</strong>
+                </div>
+                {c.comissao > 0 && (
+                  <div className="flex items-center justify-between text-xs font-semibold text-[#C0392B]">
+                    <span>Comissão Pet Love (−{c.comissaoPct}%)</span>
+                    <strong>− {fmt(c.comissao)}</strong>
+                  </div>
+                )}
               </div>
               <div className="mt-3 flex items-center justify-between">
                 <span className="font-display text-lg font-bold uppercase tracking-wide text-[#3D2618]">
-                  Valor Total
+                  Valor Líquido (A Ganhar)
                 </span>
                 <span className="font-display text-3xl font-bold text-[#D36F44]">{fmt(c.liquido)}</span>
               </div>
@@ -625,29 +670,59 @@ const FichaViewContent: React.FC<{
                 </div>
                 <span
                   className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
-                    ficha.pagamentoRealizado
+                    pay.pagoIntegral
                       ? 'bg-[#ECFDF5] text-[#065F46]'
-                      : paid > 0
+                      : pay.adiantado
                         ? 'bg-[#FFF8E6] text-[#92400E]'
                         : 'bg-[#FEF2F2] text-[#991B1B]'
                   }`}
                 >
-                  {ficha.pagamentoRealizado ? 'PAGAMENTO INTEGRAL' : paid > 0 ? 'ADIANTAMENTO PARCIAL' : 'PENDENTE'}
+                  {pay.pagoIntegral
+                    ? 'PAGAMENTO INTEGRAL'
+                    : pay.adiantado
+                      ? 'ADIANTAMENTO PARCIAL'
+                      : 'PENDENTE'}
                 </span>
               </div>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-                <FieldItem label="Valor Total" value={fmt(c.liquido)} />
-                <FieldItem label="Recebido" value={fmt(paid)} />
-                <FieldItem label="Saldo Restante" value={fmt(balance)} />
-                <FieldItem label="Forma" value={ficha.formaPagamento} />
-                <FieldItem label="Data Pgto." value={ficha.dataPagamento ? fmtDateBR(ficha.dataPagamento) : '—'} />
+                <FieldItem label="Líquido Total" value={fmt(c.liquido)} />
+                <FieldItem label="Recebido" value={fmt(pay.valorPago)} />
+                <FieldItem label="Saldo Restante" value={fmt(pay.saldoRestante)} />
+                <FieldItem label="Formas" value={pay.formasResumo || ficha.formaPagamento} />
+                <FieldItem label="Última Data" value={ficha.dataPagamento ? fmtDateBR(ficha.dataPagamento) : '—'} />
               </div>
+
+              {pay.list.length > 0 && (
+                <div className="mt-4 space-y-2 border-t border-dashed border-[#E6DFD5] pt-3">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#7A6052]">
+                    Parcelas / Recebimentos Registrados ({pay.list.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {pay.list.map((p, idx) => (
+                      <div
+                        key={`${p.id}-${idx}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E6DFD5] bg-white px-3 py-2 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <strong className="text-[#1E7E48]">{fmt(p.valor)}</strong>
+                          <span className="rounded bg-[#F8F3ED] px-2 py-0.5 font-semibold text-[#3D2618]">
+                            {p.forma || 'Forma'}
+                          </span>
+                          {p.pagador && <span className="text-[#7A6052]">Pagador: {p.pagador}</span>}
+                          {p.obs && <span className="italic text-[#7A6052]">({p.obs})</span>}
+                        </div>
+                        <span className="text-[#7A6052]">{p.data ? fmtDateBR(p.data) : '—'}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}
       </div>
 
-      <div className="flex flex-wrap gap-2 border-t border-[#E6DFD5] bg-[#F8F3ED] px-6 py-4">
+      <div className="flex flex-wrap gap-2 border-t border-[#E6DFD5] bg-[#F8F3ED] px-4 py-3 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-4 sm:pb-4">
         {ficha._isService && ficha._serviceId ? (
           <button
             type="button"
@@ -797,6 +872,275 @@ const LabeledInput: React.FC<{
   </div>
 );
 
+const SplitPaymentsEditor: React.FC<{
+  totalLiquido: number;
+  pagamentos: PagamentoItem[];
+  defaultPayer?: string;
+  pagamentoRealizado: boolean;
+  pagamentoAdiantado: boolean;
+  valorPago: number;
+  dataPagamento: string;
+  formaPagamento: string;
+  extraCheckbox?: React.ReactNode;
+  onChange: (next: {
+    pagamentos: PagamentoItem[];
+    pagamentoRealizado: boolean;
+    pagamentoAdiantado: boolean;
+    valorPago: number;
+    dataPagamento: string;
+    formaPagamento: string;
+  }) => void;
+}> = ({
+  totalLiquido,
+  pagamentos,
+  defaultPayer,
+  pagamentoRealizado,
+  pagamentoAdiantado,
+  valorPago,
+  dataPagamento,
+  formaPagamento,
+  extraCheckbox,
+  onChange,
+}) => {
+  const applyList = (nextList: PagamentoItem[], forceIntegral?: boolean) => {
+    const sum = nextList.reduce((acc, p) => acc + (Number(p.valor) || 0), 0);
+    const isFull =
+      typeof forceIntegral === 'boolean'
+        ? forceIntegral
+        : totalLiquido > 0 && sum >= totalLiquido - 0.01;
+    const isPart = !isFull && sum > 0.01;
+    const formas = Array.from(new Set(nextList.map((p) => p.forma).filter(Boolean)));
+    const lastDate =
+      nextList
+        .map((p) => p.data)
+        .filter(Boolean)
+        .slice(-1)[0] || '';
+    onChange({
+      pagamentos: nextList,
+      valorPago: Number(sum.toFixed(2)),
+      pagamentoRealizado: isFull,
+      pagamentoAdiantado: isPart,
+      dataPagamento: lastDate || (sum > 0 ? dataPagamento || getTodayISO() : ''),
+      formaPagamento: formas.join(' + ') || formaPagamento || '',
+    });
+  };
+
+  const sumList = pagamentos.reduce((acc, p) => acc + (Number(p.valor) || 0), 0);
+  const currentPaid = pagamentos.length > 0 ? sumList : Number(valorPago) || 0;
+  const remaining = Math.max(0, totalLiquido - currentPaid);
+
+  const handleAddRow = (amountOverride?: number) => {
+    const valToUse =
+      typeof amountOverride === 'number'
+        ? Number(amountOverride.toFixed(2))
+        : Number(remaining.toFixed(2));
+    const nextRow: PagamentoItem = {
+      id: `pg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      valor: valToUse,
+      forma: 'Pix',
+      data: getTodayISO(),
+      pagador: defaultPayer || '',
+      obs: '',
+    };
+    applyList([...pagamentos, nextRow]);
+  };
+
+  const handleUpdateRow = (idx: number, patch: Partial<PagamentoItem>) => {
+    const next = pagamentos.map((row, i) => (i === idx ? { ...row, ...patch } : row));
+    applyList(next);
+  };
+
+  const handleRemoveRow = (idx: number) => {
+    const next = pagamentos.filter((_, i) => i !== idx);
+    applyList(next);
+  };
+
+  return (
+    <div className="space-y-3 rounded-xl border border-[#D36F44]/50 bg-white p-3.5 sm:col-span-2 sm:p-4 tabular-nums">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
+        <span className="text-[#3D2618]">
+          Recebido: <strong className="text-[#1E7E48]">{fmt(currentPaid)}</strong> · Líquido:{' '}
+          <strong className="text-[#D36F44]">{fmt(totalLiquido)}</strong>
+        </span>
+        <span className={remaining > 0.01 ? 'text-[#C0392B]' : 'text-[#1E7E48]'}>
+          {remaining > 0.01 ? `Falta: ${fmt(remaining)}` : 'Quitado!'}
+        </span>
+      </div>
+
+      <div className="flex flex-wrap gap-3 text-xs sm:gap-4">
+        <label className="flex items-center gap-2 font-semibold text-[#3D2618]">
+          <input
+            type="checkbox"
+            checked={Boolean(pagamentoRealizado)}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              if (checked && pagamentos.length === 0 && totalLiquido > 0) {
+                applyList(
+                  [
+                    {
+                      id: `pg-${Date.now()}`,
+                      valor: Number(totalLiquido.toFixed(2)),
+                      forma: formaPagamento || 'Pix',
+                      data: dataPagamento || getTodayISO(),
+                      pagador: defaultPayer || '',
+                    },
+                  ],
+                  true,
+                );
+              } else if (checked && remaining > 0.01) {
+                applyList(
+                  [
+                    ...pagamentos,
+                    {
+                      id: `pg-${Date.now()}`,
+                      valor: Number(remaining.toFixed(2)),
+                      forma: 'Pix',
+                      data: getTodayISO(),
+                      pagador: defaultPayer || '',
+                      obs: 'Quitação',
+                    },
+                  ],
+                  true,
+                );
+              } else {
+                onChange({
+                  pagamentos,
+                  pagamentoRealizado: checked,
+                  pagamentoAdiantado: checked ? false : pagamentoAdiantado,
+                  valorPago: checked && currentPaid <= 0 ? totalLiquido : currentPaid,
+                  dataPagamento: checked ? dataPagamento || getTodayISO() : dataPagamento,
+                  formaPagamento,
+                });
+              }
+            }}
+            className="h-4 w-4 accent-[#D36F44]"
+          />
+          Pagamento integral realizado
+        </label>
+
+        <label className="flex items-center gap-2 font-semibold text-[#3D2618]">
+          <input
+            type="checkbox"
+            checked={Boolean(pagamentoAdiantado)}
+            onChange={(e) =>
+              onChange({
+                pagamentos,
+                pagamentoRealizado,
+                pagamentoAdiantado: e.target.checked,
+                valorPago: currentPaid,
+                dataPagamento,
+                formaPagamento,
+              })
+            }
+            className="h-4 w-4 accent-[#D36F44]"
+          />
+          Sinal / Adiantamento parcial
+        </label>
+
+        {extraCheckbox}
+      </div>
+
+      <div className="space-y-2 border-t border-dashed border-[#E6DFD5] pt-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-[#7A6052]">
+            Parcelas / Pagamentos Divididos ({pagamentos.length})
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {remaining > 0.01 && (
+              <button
+                type="button"
+                onClick={() => handleAddRow(remaining)}
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 py-1 text-[11px] font-bold text-[#1E7E48] hover:bg-[#D1FAE5]"
+              >
+                <Check className="h-3.5 w-3.5" />
+                Quitar {fmt(remaining)}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => handleAddRow()}
+              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#3D2618] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Adicionar pagamento
+            </button>
+          </div>
+        </div>
+
+        {pagamentos.length === 0 ? (
+          <p className="rounded-lg bg-[#F8F3ED] px-3 py-2 text-xs text-[#7A6052]">
+            Nenhum lançamento registrado ainda. Use <strong>+ Adicionar pagamento</strong> para registrar entradas em mais de uma forma ou pagador.
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {pagamentos.map((pg, idx) => (
+              <div
+                key={`${pg.id}-${idx}`}
+                className="grid grid-cols-2 gap-2 rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] p-2.5 sm:grid-cols-12"
+              >
+                <div className="sm:col-span-3">
+                  <label className="mb-0.5 block text-[10px] font-bold uppercase text-[#7A6052]">Valor (R$)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={pg.valor || ''}
+                    onChange={(e) => handleUpdateRow(idx, { valor: parseFloat(e.target.value) || 0 })}
+                    className="min-h-[38px] w-full rounded-lg border border-[#E6DFD5] bg-white px-2.5 text-xs font-semibold text-[#3D2618]"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="mb-0.5 block text-[10px] font-bold uppercase text-[#7A6052]">Forma</label>
+                  <select
+                    value={pg.forma}
+                    onChange={(e) => handleUpdateRow(idx, { forma: e.target.value })}
+                    className="min-h-[38px] w-full rounded-lg border border-[#E6DFD5] bg-white px-2 text-xs font-medium text-[#3D2618]"
+                  >
+                    {PAYMENT_METHODS.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-0.5 block text-[10px] font-bold uppercase text-[#7A6052]">Data</label>
+                  <input
+                    type="date"
+                    value={pg.data || ''}
+                    onChange={(e) => handleUpdateRow(idx, { data: e.target.value })}
+                    className="min-h-[38px] w-full rounded-lg border border-[#E6DFD5] bg-white px-2 text-xs text-[#3D2618]"
+                  />
+                </div>
+                <div className="col-span-2 sm:col-span-3">
+                  <label className="mb-0.5 block text-[10px] font-bold uppercase text-[#7A6052]">Pagador / Obs.</label>
+                  <input
+                    type="text"
+                    placeholder="Ex: Tutor, Mãe..."
+                    value={pg.pagador || ''}
+                    onChange={(e) => handleUpdateRow(idx, { pagador: e.target.value })}
+                    className="min-h-[38px] w-full rounded-lg border border-[#E6DFD5] bg-white px-2.5 text-xs text-[#3D2618]"
+                  />
+                </div>
+                <div className="col-span-2 flex items-end justify-end sm:col-span-1">
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveRow(idx)}
+                    aria-label="Remover pagamento"
+                    className="flex h-[38px] w-full items-center justify-center rounded-lg bg-[#FBE8E6] text-[#C0392B] hover:opacity-85 sm:w-[38px]"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
 const FichaEditContent: React.FC<{
   initialDraft: Ficha;
   isNew: boolean;
@@ -805,11 +1149,22 @@ const FichaEditContent: React.FC<{
   onSave: (draft: Ficha, isNew: boolean) => void;
   onToast: (msg: string) => void;
 }> = ({ initialDraft, isNew, config, onCancel, onSave, onToast }) => {
-  const [draft, setDraft] = useState<Ficha>(() => ({
-    ...initialDraft,
-    valorDiaria: initialDraft.valorDiaria || config.defaultDiaria,
-    comissaoPetlove: 0,
-  }));
+  const [draft, setDraft] = useState<Ficha>(() => {
+    const tipo = initialDraft.tipoServico || config.defaultTipoServico || 'particular';
+    const rawPct = Number(initialDraft.comissaoPetlove);
+    const defaultPct =
+      rawPct > 0
+        ? rawPct
+        : isNew && tipo === 'petlove'
+          ? Number(config.defaultPetloveTaxa) || 25
+          : 0;
+    return {
+      ...initialDraft,
+      valorDiaria: initialDraft.valorDiaria || config.defaultDiaria,
+      comissaoPetlove: defaultPct,
+      pagamentos: getPaymentsList(initialDraft),
+    };
+  });
 
   const [activeTab, setActiveTab] = useState<FichaModalTab>('pets');
   const [selectedPetIdx, setSelectedPetIdx] = useState(0);
@@ -942,12 +1297,9 @@ const FichaEditContent: React.FC<{
 
     const cleanItens = serializeChecklistEntries(standardQty, customItems);
     const nights = Math.max(1, calcNights(draft.dataEntrada, finalSaida));
-    const calc = calcFicha({ ...draft, numDias: nights });
-    const valorPagoNum = Number(draft.valorPago) || 0;
-    const finalValorPago = draft.pagamentoRealizado && valorPagoNum <= 0 ? calc.liquido : valorPagoNum;
-    const isIntegral = Boolean(draft.pagamentoRealizado) && finalValorPago >= calc.liquido;
-    const isAdiantado =
-      !isIntegral && (Boolean(draft.pagamentoAdiantado) || (finalValorPago > 0 && finalValorPago < calc.liquido));
+    const comissaoPct = Math.min(100, Math.max(0, Number(draft.comissaoPetlove) || 0));
+    const calc = calcFicha({ ...draft, numDias: nights, comissaoPetlove: comissaoPct });
+    const paySummary = summarizePayments(calc.liquido, draft);
 
     const dt = new Date(`${draft.dataEntrada}T12:00:00`);
     const mesAno = `${String(dt.getMonth() + 1).padStart(2, '0')}/${dt.getFullYear()}`;
@@ -1005,9 +1357,15 @@ const FichaEditContent: React.FC<{
         petCastrado: ap.castrado || '',
       }));
 
+    const lastPayDate =
+      paySummary.list
+        .map((p) => p.data)
+        .filter(Boolean)
+        .slice(-1)[0] || '';
+
     const finalFicha: Ficha = {
       ...draft,
-      comissaoPetlove: 0,
+      comissaoPetlove: comissaoPct,
       horasAlim: horasAlimMerged,
       dataSaida: finalSaida,
       numDias: nights,
@@ -1015,11 +1373,15 @@ const FichaEditContent: React.FC<{
       itensTrouxe: cleanItens,
       pets: [petPrimary, ...additionalAsPets],
       total: calc.bruto,
-      valorPago: finalValorPago,
-      pagamentoRealizado: isIntegral,
-      pagamentoAdiantado: isAdiantado,
-      dataPagamento: isIntegral || isAdiantado ? draft.dataPagamento || getTodayISO() : '',
-      formaPagamento: finalValorPago > 0 ? draft.formaPagamento || '' : '',
+      pagamentos: paySummary.list,
+      valorPago: paySummary.valorPago,
+      pagamentoRealizado: paySummary.pagoIntegral,
+      pagamentoAdiantado: paySummary.adiantado,
+      dataPagamento:
+        paySummary.pagoIntegral || paySummary.adiantado
+          ? lastPayDate || draft.dataPagamento || getTodayISO()
+          : '',
+      formaPagamento: paySummary.valorPago > 0 ? paySummary.formasResumo : '',
       status: draft.status === 'cancelled' || draft.status === 'completed' ? 'active' : draft.status,
     };
 
@@ -1027,7 +1389,7 @@ const FichaEditContent: React.FC<{
   };
 
   const calc = calcFicha(draft);
-  const balance = Math.max(0, calc.liquido - (Number(draft.valorPago) || 0));
+  const paySummary = summarizePayments(calc.liquido, draft);
   const checkedItemsCount = Object.keys(standardQty).length + customItems.filter((c) => c.nome.trim()).length;
 
   const editTabs: Array<{ id: FichaModalTab; label: string }> = [
@@ -1095,27 +1457,27 @@ const FichaEditContent: React.FC<{
 
   return (
     <>
-      <div className="boutique-cfg-header flex items-center justify-between px-6 py-4">
-        <h2 className="truncate font-display text-2xl font-bold text-[#3D2618]">
+      <div className="boutique-cfg-header flex items-center justify-between px-4 py-3 sm:px-6 sm:py-4">
+        <h2 className="truncate font-display text-xl font-bold text-[#3D2618] sm:text-2xl">
           {isNew ? 'Nova Ficha Completa' : `Editar Ficha — ${getPetsDisplayName(draft)}`}
         </h2>
         <button
           type="button"
           onClick={onCancel}
-          className="min-h-[40px] min-w-[40px] shrink-0 rounded-xl text-[#7A6052] hover:bg-[#EFEBE9]"
+          className="min-h-[42px] min-w-[42px] shrink-0 rounded-xl text-[#7A6052] hover:bg-[#EFEBE9]"
         >
           <X className="mx-auto h-5 w-5" />
         </button>
       </div>
 
-      <div className="border-b border-[#E6DFD5] bg-[#F8F3ED] px-6 py-2.5">
+      <div className="border-b border-[#E6DFD5] bg-[#F8F3ED] px-4 py-2 sm:px-6 sm:py-2.5">
         <div className="flex gap-1.5 overflow-x-auto">
           {editTabs.map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => setActiveTab(t.id)}
-              className={`min-h-[38px] shrink-0 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+              className={`min-h-[42px] shrink-0 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
                 activeTab === t.id
                   ? 'bg-[#3D2618] text-white shadow-xs'
                   : 'bg-white/70 text-[#7A6052] hover:text-[#3D2618]'
@@ -1127,7 +1489,7 @@ const FichaEditContent: React.FC<{
         </div>
       </div>
 
-      <div className="flex-1 space-y-5 overflow-y-auto p-6">
+      <div className="flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
         {activeTab === 'pets' && (
           <>
             <div className="flex flex-wrap items-center gap-4 rounded-2xl border-2 border-dashed border-[#E6DFD5] bg-[#F8F3ED] p-4">
@@ -1422,7 +1784,13 @@ const FichaEditContent: React.FC<{
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => setField('tipoServico', 'particular' as ContractType)}
+                    onClick={() =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        tipoServico: 'particular' as ContractType,
+                        comissaoPetlove: 0,
+                      }))
+                    }
                     className={`min-h-[42px] rounded-xl border px-3 text-xs font-bold transition-colors ${
                       draft.tipoServico !== 'petlove'
                         ? 'border-[#D36F44] bg-[#F4DFD5] text-[#3D2618]'
@@ -1433,7 +1801,16 @@ const FichaEditContent: React.FC<{
                   </button>
                   <button
                     type="button"
-                    onClick={() => setField('tipoServico', 'petlove' as ContractType)}
+                    onClick={() =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        tipoServico: 'petlove' as ContractType,
+                        comissaoPetlove:
+                          Number(prev.comissaoPetlove) > 0
+                            ? prev.comissaoPetlove
+                            : Number(config.defaultPetloveTaxa) || 25,
+                      }))
+                    }
                     className={`min-h-[42px] rounded-xl border px-3 text-xs font-bold transition-colors ${
                       draft.tipoServico === 'petlove'
                         ? 'border-[#D36F44] bg-[#F4DFD5] text-[#3D2618]'
@@ -1468,12 +1845,6 @@ const FichaEditContent: React.FC<{
                 onChange={(v) => setField('valorDiaria', parseFloat(v) || 0)}
               />
               <LabeledInput
-                label="Dormitório / Cama"
-                value={draft.petCama}
-                onChange={(v) => setField('petCama', v)}
-                placeholder="Onde dorme..."
-              />
-              <LabeledInput
                 label="Extra Diária (R$)"
                 type="number"
                 min="0"
@@ -1481,42 +1852,51 @@ const FichaEditContent: React.FC<{
                 value={draft.extraDiaria || ''}
                 onChange={(v) => setField('extraDiaria', parseFloat(v) || 0)}
               />
+              <LabeledInput
+                label="Comissão / Taxa (%)"
+                type="number"
+                min="0"
+                max="100"
+                step="0.5"
+                value={draft.comissaoPetlove ?? 0}
+                onChange={(v) => setField('comissaoPetlove', Math.min(100, Math.max(0, parseFloat(v) || 0)))}
+              />
+              <LabeledInput
+                label="Dormitório / Cama"
+                value={draft.petCama}
+                onChange={(v) => setField('petCama', v)}
+                placeholder="Onde dorme..."
+              />
 
-              <div className="space-y-3 rounded-xl border border-[#D36F44]/50 bg-white p-4 sm:col-span-2 tabular-nums">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
-                  <span className="text-[#3D2618]">
-                    Total ({draft.numDias} diária{draft.numDias > 1 ? 's' : ''} · {calc.isPL ? 'Pet Love' : 'Particular'}):{' '}
-                    <strong className="text-[#D36F44]">{fmt(calc.liquido)}</strong>
+              <div className="rounded-xl border border-[#E6DFD5] bg-[#FFF8F3] px-4 py-3 text-xs sm:col-span-2 tabular-nums">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[#7A6052]">
+                    Bruto ({draft.numDias} diária{draft.numDias > 1 ? 's' : ''}):{' '}
+                    <strong className="text-[#3D2618]">{fmt(calc.bruto)}</strong>
+                    {calc.comissao > 0 && (
+                      <>
+                        {' '}
+                        · Taxa (−{calc.comissaoPct}%):{' '}
+                        <strong className="text-[#C0392B]">−{fmt(calc.comissao)}</strong>
+                      </>
+                    )}
                   </span>
-                  <span className={balance > 0 ? 'text-[#C0392B]' : 'text-[#1E7E48]'}>Falta: {fmt(balance)}</span>
+                  <span className="font-bold text-[#1E7E48]">
+                    Líquido a Ganhar: <strong className="text-sm text-[#D36F44]">{fmt(calc.liquido)}</strong>
+                  </span>
                 </div>
-                <div className="flex flex-wrap gap-4 text-xs">
-                  <label className="flex items-center gap-2 font-semibold text-[#3D2618]">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(draft.pagamentoRealizado)}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setDraft((prev) => ({
-                          ...prev,
-                          pagamentoRealizado: checked,
-                          pagamentoAdiantado: checked ? false : prev.pagamentoAdiantado,
-                          valorPago: checked && !prev.valorPago ? calc.liquido : prev.valorPago,
-                        }));
-                      }}
-                      className="h-4 w-4 accent-[#D36F44]"
-                    />
-                    Pagamento integral realizado
-                  </label>
-                  <label className="flex items-center gap-2 font-semibold text-[#3D2618]">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(draft.pagamentoAdiantado)}
-                      onChange={(e) => setField('pagamentoAdiantado', e.target.checked)}
-                      className="h-4 w-4 accent-[#D36F44]"
-                    />
-                    Sinal / Adiantamento parcial
-                  </label>
+              </div>
+
+              <SplitPaymentsEditor
+                totalLiquido={calc.liquido}
+                pagamentos={paySummary.list}
+                defaultPayer={draft.ownerNome}
+                pagamentoRealizado={Boolean(draft.pagamentoRealizado)}
+                pagamentoAdiantado={Boolean(draft.pagamentoAdiantado)}
+                valorPago={Number(draft.valorPago) || 0}
+                dataPagamento={draft.dataPagamento || ''}
+                formaPagamento={draft.formaPagamento || ''}
+                extraCheckbox={
                   <label className="flex items-center gap-2 font-semibold text-[#3D2618]">
                     <input
                       type="checkbox"
@@ -1526,37 +1906,19 @@ const FichaEditContent: React.FC<{
                     />
                     Lembrete WhatsApp na véspera
                   </label>
-                </div>
-                <div className="grid gap-2 sm:grid-cols-3">
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="Valor recebido (R$)"
-                    value={draft.valorPago || ''}
-                    onChange={(e) => setField('valorPago', parseFloat(e.target.value) || 0)}
-                    className="min-h-[40px] rounded-lg border border-[#E6DFD5] bg-[#F8F3ED] px-2.5 text-xs"
-                  />
-                  <input
-                    type="date"
-                    value={draft.dataPagamento || ''}
-                    onChange={(e) => setField('dataPagamento', e.target.value)}
-                    className="min-h-[40px] rounded-lg border border-[#E6DFD5] bg-[#F8F3ED] px-2.5 text-xs"
-                  />
-                  <select
-                    value={draft.formaPagamento || ''}
-                    onChange={(e) => setField('formaPagamento', e.target.value)}
-                    className="min-h-[40px] rounded-lg border border-[#E6DFD5] bg-[#F8F3ED] px-2.5 text-xs"
-                  >
-                    <option value="">Forma de pagamento</option>
-                    {PAYMENT_METHODS.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+                }
+                onChange={(next) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    pagamentos: next.pagamentos,
+                    pagamentoRealizado: next.pagamentoRealizado,
+                    pagamentoAdiantado: next.pagamentoAdiantado,
+                    valorPago: next.valorPago,
+                    dataPagamento: next.dataPagamento,
+                    formaPagamento: next.formaPagamento,
+                  }))
+                }
+              />
 
               <LabeledInput
                 label="Observações da Estadia"
@@ -1569,7 +1931,7 @@ const FichaEditContent: React.FC<{
         )}
       </div>
 
-      <div className="flex flex-wrap gap-2.5 border-t border-[#E6DFD5] bg-[#F8F3ED] px-6 py-4">
+      <div className="flex flex-wrap gap-2.5 border-t border-[#E6DFD5] bg-[#F8F3ED] px-4 py-3 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-4 sm:pb-4">
         <button
           type="button"
           onClick={handleSubmit}
@@ -1598,7 +1960,10 @@ const ServiceEditContent: React.FC<{
   onDelete: (id: number) => void;
   onToast: (msg: string) => void;
 }> = ({ initialService, isNew, onCancel, onSave, onClone, onDelete, onToast }) => {
-  const [srv, setSrv] = useState<Servico>(initialService);
+  const [srv, setSrv] = useState<Servico>(() => ({
+    ...initialService,
+    pagamentos: getPaymentsList(initialService),
+  }));
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1624,36 +1989,46 @@ const ServiceEditContent: React.FC<{
       return;
     }
     const val = Number(srv.valor) || 0;
-    const paid = srv.pagamentoRealizado && (Number(srv.valorPago) || 0) <= 0 ? val : Number(srv.valorPago) || 0;
-    const isFull = Boolean(srv.pagamentoRealizado) && paid >= val;
-    const isPart = !isFull && (Boolean(srv.pagamentoAdiantado) || (paid > 0 && paid < val));
+    const paySummary = summarizePayments(val, srv);
+    const lastPayDate =
+      paySummary.list
+        .map((p) => p.data)
+        .filter(Boolean)
+        .slice(-1)[0] || '';
     const updated: Servico = {
       ...srv,
       petNome: srv.petNome.trim() || 'Sem Nome',
       dataFim: end,
       valor: val,
-      valorPago: paid,
-      pagamentoRealizado: isFull,
-      pagamentoAdiantado: isPart,
-      dataPagamento: paid > 0 ? srv.dataPagamento || getTodayISO() : '',
+      pagamentos: paySummary.list,
+      valorPago: paySummary.valorPago,
+      pagamentoRealizado: paySummary.pagoIntegral,
+      pagamentoAdiantado: paySummary.adiantado,
+      dataPagamento: paySummary.valorPago > 0 ? lastPayDate || srv.dataPagamento || getTodayISO() : '',
+      formaPagamento: paySummary.valorPago > 0 ? paySummary.formasResumo : '',
     };
     onSave(updated, srv.tipo === 'hospedagem');
   };
 
+  const srvVal = Number(srv.valor) || 0;
+  const srvPaySummary = summarizePayments(srvVal, srv);
+
   return (
     <>
-      <div className="boutique-cfg-header flex items-center justify-between px-6 py-4">
-        <h2 className="font-display text-2xl font-bold text-[#3D2618]">{isNew ? 'Novo Serviço' : 'Editar Serviço'}</h2>
+      <div className="boutique-cfg-header flex items-center justify-between px-4 py-3 sm:px-6 sm:py-4">
+        <h2 className="font-display text-xl font-bold text-[#3D2618] sm:text-2xl">
+          {isNew ? 'Novo Serviço' : 'Editar Serviço'}
+        </h2>
         <button
           type="button"
           onClick={onCancel}
-          className="min-h-[40px] min-w-[40px] rounded-xl text-[#7A6052] hover:bg-[#EFEBE9]"
+          className="min-h-[42px] min-w-[42px] rounded-xl text-[#7A6052] hover:bg-[#EFEBE9]"
         >
           <X className="mx-auto h-5 w-5" />
         </button>
       </div>
 
-      <div className="flex-1 space-y-4 overflow-y-auto p-6">
+      <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
         <div className="flex flex-wrap items-center gap-4 rounded-2xl border-2 border-dashed border-[#E6DFD5] bg-[#F8F3ED] p-3.5">
           <label className="flex cursor-pointer items-center gap-3.5">
             <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[#E6DFD5] bg-[#F4DFD5]">
@@ -1772,34 +2147,17 @@ const ServiceEditContent: React.FC<{
             />
           </div>
 
-          <div className="space-y-3 rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] p-3.5 sm:col-span-2">
-            <div className="flex flex-wrap gap-4 text-xs font-semibold">
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={Boolean(srv.pagamentoRealizado)}
-                  onChange={(e) =>
-                    setSrv({
-                      ...srv,
-                      pagamentoRealizado: e.target.checked,
-                      pagamentoAdiantado: e.target.checked ? false : srv.pagamentoAdiantado,
-                      valorPago: e.target.checked && !srv.valorPago ? srv.valor : srv.valorPago,
-                    })
-                  }
-                  className="h-4 w-4 accent-[#D36F44]"
-                />
-                Pagamento integral realizado
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={Boolean(srv.pagamentoAdiantado)}
-                  onChange={(e) => setSrv({ ...srv, pagamentoAdiantado: e.target.checked })}
-                  className="h-4 w-4 accent-[#D36F44]"
-                />
-                Sinal / Adiantamento
-              </label>
-              <label className="flex items-center gap-2">
+          <SplitPaymentsEditor
+            totalLiquido={srvVal}
+            pagamentos={srvPaySummary.list}
+            defaultPayer={srv.petNome}
+            pagamentoRealizado={Boolean(srv.pagamentoRealizado)}
+            pagamentoAdiantado={Boolean(srv.pagamentoAdiantado)}
+            valorPago={Number(srv.valorPago) || 0}
+            dataPagamento={srv.dataPagamento || ''}
+            formaPagamento={srv.formaPagamento || ''}
+            extraCheckbox={
+              <label className="flex items-center gap-2 font-semibold text-[#3D2618]">
                 <input
                   type="checkbox"
                   checked={Boolean(srv.agendarLembrete)}
@@ -1808,41 +2166,23 @@ const ServiceEditContent: React.FC<{
                 />
                 Lembrete WhatsApp véspera
               </label>
-            </div>
-            <div className="grid gap-2 sm:grid-cols-3">
-              <input
-                type="number"
-                min="0"
-                step="0.01"
-                placeholder="Valor recebido (R$)"
-                value={srv.valorPago || ''}
-                onChange={(e) => setSrv({ ...srv, valorPago: parseFloat(e.target.value) || 0 })}
-                className="min-h-[40px] rounded-lg border border-[#E6DFD5] bg-white px-2.5 text-xs"
-              />
-              <input
-                type="date"
-                value={srv.dataPagamento || ''}
-                onChange={(e) => setSrv({ ...srv, dataPagamento: e.target.value })}
-                className="min-h-[40px] rounded-lg border border-[#E6DFD5] bg-white px-2.5 text-xs"
-              />
-              <select
-                value={srv.formaPagamento || ''}
-                onChange={(e) => setSrv({ ...srv, formaPagamento: e.target.value })}
-                className="min-h-[40px] rounded-lg border border-[#E6DFD5] bg-white px-2.5 text-xs"
-              >
-                <option value="">Forma de pagamento</option>
-                {PAYMENT_METHODS.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
+            }
+            onChange={(next) =>
+              setSrv((prev) => ({
+                ...prev,
+                pagamentos: next.pagamentos,
+                pagamentoRealizado: next.pagamentoRealizado,
+                pagamentoAdiantado: next.pagamentoAdiantado,
+                valorPago: next.valorPago,
+                dataPagamento: next.dataPagamento,
+                formaPagamento: next.formaPagamento,
+              }))
+            }
+          />
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-2 border-t border-[#E6DFD5] bg-[#F8F3ED] px-6 py-4">
+      <div className="flex flex-wrap gap-2 border-t border-[#E6DFD5] bg-[#F8F3ED] px-4 py-3 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-4 sm:pb-4">
         <button
           type="button"
           onClick={handleSubmit}
@@ -1924,18 +2264,18 @@ const ClientDossierContent: React.FC<{
 
   return (
     <>
-      <div className="boutique-cfg-header flex items-center justify-between px-6 py-4">
-        <h2 className="font-display text-2xl font-bold text-[#3D2618]">Dossiê do Cliente</h2>
+      <div className="boutique-cfg-header flex items-center justify-between px-4 py-3 sm:px-6 sm:py-4">
+        <h2 className="font-display text-xl font-bold text-[#3D2618] sm:text-2xl">Dossiê do Cliente</h2>
         <button
           type="button"
           onClick={onClose}
-          className="min-h-[40px] min-w-[40px] rounded-xl text-[#7A6052] hover:bg-[#EFEBE9]"
+          className="min-h-[42px] min-w-[42px] rounded-xl text-[#7A6052] hover:bg-[#EFEBE9]"
         >
           <X className="mx-auto h-5 w-5" />
         </button>
       </div>
 
-      <div className="flex-1 space-y-5 overflow-y-auto p-6">
+      <div className="flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
         <div className="flex flex-wrap items-center gap-5 border-b border-[#E6DFD5] pb-5">
           <div className="flex h-[118px] w-[118px] shrink-0 items-center justify-center overflow-hidden rounded-2xl border-[3px] border-[#E6DFD5] bg-[#F4DFD5] font-display text-4xl font-bold text-[#3D2618] shadow-sm">
             {latest.foto ? (
@@ -2026,6 +2366,7 @@ const ClientDossierContent: React.FC<{
           <div className="space-y-2.5">
             {clientFichas.map((f) => {
               const c = calcFicha(f);
+              const pay = summarizePayments(c.liquido, f);
               return (
                 <button
                   key={f.id}
@@ -2043,8 +2384,8 @@ const ClientDossierContent: React.FC<{
                   <div className="text-right text-xs font-bold tabular-nums">
                     <div className="text-[#D36F44]">{f.status === 'cancelled' ? 'Cancelada' : fmt(c.liquido)}</div>
                     {f.status !== 'cancelled' && (
-                      <div className={f.pagamentoRealizado ? 'text-[#1E7E48]' : 'text-[#C0392B]'}>
-                        {f.pagamentoRealizado ? 'Pago' : 'Pendente'}
+                      <div className={pay.pagoIntegral ? 'text-[#1E7E48]' : pay.adiantado ? 'text-[#9A6B16]' : 'text-[#C0392B]'}>
+                        {pay.pagoIntegral ? 'Pago' : pay.adiantado ? 'Parcial' : 'Pendente'}
                       </div>
                     )}
                   </div>
@@ -2055,7 +2396,7 @@ const ClientDossierContent: React.FC<{
         </div>
       </div>
 
-      <div className="border-t border-[#E6DFD5] bg-[#F8F3ED] px-6 py-4">
+      <div className="border-t border-[#E6DFD5] bg-[#F8F3ED] px-4 py-3 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-4 sm:pb-4">
         <button
           type="button"
           onClick={onClose}
@@ -2089,18 +2430,20 @@ const DayDetailsContent: React.FC<{
 
   return (
     <>
-      <div className="boutique-cfg-header flex items-center justify-between px-6 py-4">
-        <h2 className="font-display text-2xl font-bold text-[#3D2618]">Agenda de {date.toLocaleDateString('pt-BR')}</h2>
+      <div className="boutique-cfg-header flex items-center justify-between px-4 py-3 sm:px-6 sm:py-4">
+        <h2 className="font-display text-xl font-bold text-[#3D2618] sm:text-2xl">
+          Agenda de {date.toLocaleDateString('pt-BR')}
+        </h2>
         <button
           type="button"
           onClick={onClose}
-          className="min-h-[40px] min-w-[40px] rounded-xl text-[#7A6052] hover:bg-[#EFEBE9]"
+          className="min-h-[42px] min-w-[42px] rounded-xl text-[#7A6052] hover:bg-[#EFEBE9]"
         >
           <X className="mx-auto h-5 w-5" />
         </button>
       </div>
 
-      <div className="flex-1 space-y-2.5 overflow-y-auto p-6">
+      <div className="flex-1 space-y-2.5 overflow-y-auto p-4 sm:p-6">
         {dayFichas.length === 0 && dayServs.length === 0 ? (
           <p className="py-6 text-center text-sm text-[#7A6052]">Nenhum agendamento neste dia.</p>
         ) : (
@@ -2139,7 +2482,7 @@ const DayDetailsContent: React.FC<{
         )}
       </div>
 
-      <div className="flex flex-wrap gap-2.5 border-t border-[#E6DFD5] bg-[#F8F3ED] px-6 py-4">
+      <div className="flex flex-wrap gap-2.5 border-t border-[#E6DFD5] bg-[#F8F3ED] px-4 py-3 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-4 sm:pb-4">
         <button
           type="button"
           onClick={() => onAddService(dateStr)}

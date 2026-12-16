@@ -43,6 +43,7 @@
         "valorPago": { "type": "number" },
         "dataPagamento": { "type": "string", "maxLength": 24 },
         "formaPagamento": { "type": "string", "maxLength": 60 },
+        "pagamentos": { "type": "array", "description": "Lista limitada (máx. 20 parcelas/pagamentos) com valor, forma, data e pagador." },
         "status": { "type": "string", "enum": ["active", "hospedado", "completed", "cancelled"], "maxLength": 24 },
         "autoCheckin": { "type": "boolean" },
         "dataCancelamento": { "type": "string", "maxLength": 32 },
@@ -103,6 +104,7 @@
         "valorPago": { "type": "number" },
         "dataPagamento": { "type": "string", "maxLength": 24 },
         "formaPagamento": { "type": "string", "maxLength": 60 },
+        "pagamentos": { "type": "array", "description": "Lista limitada (máx. 20 parcelas/pagamentos) com valor, forma, data e pagador." },
         "updatedByUid": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

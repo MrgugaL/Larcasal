@@ -167,7 +167,7 @@ export async function fetchCloudflareBootstrap(workerUrl: string, user: User): P
   const settings: Partial<AppConfig> | null = res.settings
     ? {
         defaultDiaria: res.settings.defaultDiaria ?? DEFAULT_APP_CONFIG.defaultDiaria,
-        defaultPetloveTaxa: 0,
+        defaultPetloveTaxa: res.settings.defaultPetloveTaxa ?? DEFAULT_APP_CONFIG.defaultPetloveTaxa,
         defaultTipoServico: (res.settings.defaultTipoServico === 'petlove' ? 'petlove' : 'particular') as ContractType,
         lockEnabled: Boolean(res.settings.lockEnabled),
         passcodeHash: res.settings.passcodeHash || '',
@@ -270,7 +270,7 @@ export async function saveAppSettingsToCloudflare(workerUrl: string, user: User,
       method: 'PUT',
       body: JSON.stringify({
         defaultDiaria: cfg.defaultDiaria,
-        defaultPetloveTaxa: 0,
+        defaultPetloveTaxa: cfg.defaultPetloveTaxa ?? 0,
         defaultTipoServico: cfg.defaultTipoServico,
         lockEnabled: cfg.lockEnabled,
         passcodeHash: cfg.passcodeHash,

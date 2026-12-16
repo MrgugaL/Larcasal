@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, CheckCircle2, PawPrint, Plus, Send, Trash2 } fro
 import type { Ficha, PetData, ServiceCategory } from '../types';
 import { getEffectiveWorkerUrl, submitClientFichaToCloudflare } from '../utils/cloudflareSync';
 import { submitClientFichaToFirestore } from '../utils/firestoreSync';
-import { calcNights } from '../utils/petHelpers';
+import { calcNights, getTodayISO, normalizeDateISO } from '../utils/petHelpers';
 
 interface PetDraft {
   petNome: string;
@@ -343,10 +343,13 @@ export const ClientIntakeForm: React.FC = () => {
         };
       });
 
-      const dataEntrada =
+      const todayIso = getTodayISO();
+      const rawEntrada =
         servicoTipo === 'hospedagem' ? hospEntrada : servicoTipo === 'creche' ? crecData : petInicio;
-      const dataSaida =
+      const rawSaida =
         servicoTipo === 'hospedagem' ? hospSaida : servicoTipo === 'creche' ? crecData : petFim;
+      const dataEntrada = normalizeDateISO(rawEntrada) || todayIso;
+      const dataSaida = normalizeDateISO(rawSaida || dataEntrada) || dataEntrada;
       const horaEntrada =
         servicoTipo === 'hospedagem' ? hospHoraEntrada : servicoTipo === 'creche' ? crecHoraEntrada : '';
       const horaSaida =
@@ -408,6 +411,7 @@ export const ClientIntakeForm: React.FC = () => {
         petCama: hospCama,
         numDias: nights,
         valorDiaria: 0,
+        extraDiaria: 0,
         total: 0,
         obsHosp: extraDetails.join(' | '),
         foto: '',
@@ -416,6 +420,9 @@ export const ClientIntakeForm: React.FC = () => {
         pagamentoRealizado: false,
         pagamentoAdiantado: false,
         valorPago: 0,
+        dataPagamento: '',
+        formaPagamento: '',
+        pagamentos: [],
         status: 'active',
         pets: convertedPets,
         petsAdicionaisData: convertedPets.slice(1).map((p) => ({
@@ -431,10 +438,26 @@ export const ClientIntakeForm: React.FC = () => {
       };
 
       const workerUrl = getEffectiveWorkerUrl();
-      if (workerUrl) {
-        await submitClientFichaToCloudflare(workerUrl, fichaDoc);
-      } else {
-        await submitClientFichaToFirestore(fichaDoc);
+      let sentOk = false;
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          if (workerUrl) {
+            await submitClientFichaToCloudflare(workerUrl, fichaDoc);
+          } else {
+            await submitClientFichaToFirestore(fichaDoc);
+          }
+          sentOk = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 700));
+          }
+        }
+      }
+      if (!sentOk) {
+        throw lastErr instanceof Error ? lastErr : new Error('Falha ao gravar no sistema.');
       }
 
       // Best-effort email notification via EmailJS REST API

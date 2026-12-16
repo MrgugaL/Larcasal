@@ -88,6 +88,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   onToast,
 }) => {
   const [defaultDiaria, setDefaultDiaria] = useState(String(config.defaultDiaria));
+  const [defaultPetloveTaxa, setDefaultPetloveTaxa] = useState(String(config.defaultPetloveTaxa ?? 25));
   const [defaultTipoServico, setDefaultTipoServico] = useState<ContractType>(config.defaultTipoServico);
   const [lockEnabled, setLockEnabled] = useState(config.lockEnabled);
   const [newPasscode, setNewPasscode] = useState('');
@@ -131,7 +132,10 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   }, [activeWorkerUrl]);
 
   const diariaNum = Math.max(0, parseFloat(defaultDiaria) || 65);
+  const taxaNum = Math.min(100, Math.max(0, parseFloat(defaultPetloveTaxa) || 0));
   const previewBruto = diariaNum * 3;
+  const previewTaxa = previewBruto * (taxaNum / 100);
+  const previewLiquidoPL = Math.max(0, previewBruto - previewTaxa);
 
   const wranglerCommands = [
     '# wrangler.toml já configurado com lar-casal-pet-db (d42638da-2f08-4c76-98e9-c892ba24fbde)',
@@ -146,7 +150,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     return {
       ...config,
       defaultDiaria: diariaNum,
-      defaultPetloveTaxa: 0,
+      defaultPetloveTaxa: taxaNum,
       defaultTipoServico,
       lockEnabled: lockEnabled && Boolean(passcodeHash),
       passcodeHash,
@@ -701,23 +705,45 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           </div>
         </div>
 
-        <div className="space-y-4 p-6">
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#7A6052]">
-              Diária Padrão
-            </label>
-            <div className="flex min-h-[44px] max-w-xs items-center overflow-hidden rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] focus-within:border-[#D36F44]">
-              <span className="border-r border-[#E6DFD5] bg-[#EFEBE9] px-3 py-2.5 text-sm font-bold text-[#3D2618]">
-                R$
-              </span>
-              <input
-                type="number"
-                min="0"
-                step="1"
-                value={defaultDiaria}
-                onChange={(e) => setDefaultDiaria(e.target.value)}
-                className="w-full bg-transparent px-3.5 text-sm font-semibold text-[#3D2618] outline-none"
-              />
+        <div className="space-y-4 p-4 sm:p-6">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#7A6052]">
+                Diária Padrão
+              </label>
+              <div className="flex min-h-[44px] items-center overflow-hidden rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] focus-within:border-[#D36F44]">
+                <span className="border-r border-[#E6DFD5] bg-[#EFEBE9] px-3 py-2.5 text-sm font-bold text-[#3D2618]">
+                  R$
+                </span>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={defaultDiaria}
+                  onChange={(e) => setDefaultDiaria(e.target.value)}
+                  className="w-full bg-transparent px-3.5 text-sm font-semibold text-[#3D2618] outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#7A6052]">
+                Comissão Padrão Pet Love (%)
+              </label>
+              <div className="flex min-h-[44px] items-center overflow-hidden rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] focus-within:border-[#D36F44]">
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.5"
+                  value={defaultPetloveTaxa}
+                  onChange={(e) => setDefaultPetloveTaxa(e.target.value)}
+                  className="w-full bg-transparent px-3.5 text-sm font-semibold text-[#3D2618] outline-none"
+                />
+                <span className="border-l border-[#E6DFD5] bg-[#EFEBE9] px-3 py-2.5 text-sm font-bold text-[#3D2618]">
+                  %
+                </span>
+              </div>
             </div>
           </div>
 
@@ -736,7 +762,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                 }`}
               >
                 <div className="text-sm font-bold text-[#3D2618]">Particular</div>
-                <div className="mt-0.5 text-xs text-[#7A6052]">Atendimento direto com o tutor</div>
+                <div className="mt-0.5 text-xs text-[#7A6052]">Atendimento direto (sem taxa Pet Love)</div>
               </button>
               <button
                 type="button"
@@ -748,14 +774,16 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                 }`}
               >
                 <div className="text-sm font-bold text-[#3D2618]">Pet Love</div>
-                <div className="mt-0.5 text-xs text-[#7A6052]">Identificação de origem Pet Love (valor integral)</div>
+                <div className="mt-0.5 text-xs text-[#7A6052]">Aplica taxa padrão de {taxaNum}% no líquido</div>
               </button>
             </div>
           </div>
 
-          <div className="rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] px-4 py-3 text-xs text-[#3D2618] tabular-nums">
-            <span className="font-semibold text-[#7A6052]">Simulação rápida (3 diárias):</span> Particular e Pet Love{' '}
-            <strong className="text-[#D36F44]">{fmt(previewBruto)}</strong> (valor cheio, sem desconto automático).
+          <div className="rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] px-4 py-3 text-xs leading-relaxed text-[#3D2618] tabular-nums">
+            <span className="font-semibold text-[#7A6052]">Simulação rápida (3 diárias):</span> Particular{' '}
+            <strong className="text-[#1E7E48]">{fmt(previewBruto)}</strong> · Pet Love bruto{' '}
+            <strong>{fmt(previewBruto)}</strong> − {taxaNum}% ({fmt(previewTaxa)}) ={' '}
+            <strong className="text-[#D36F44]">Líquido {fmt(previewLiquidoPL)}</strong>.
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">

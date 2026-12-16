@@ -2,17 +2,20 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
+  where,
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { OperationType, db, handleFirestoreError } from '../firebase';
-import type { AppConfig, Ficha, PetData, Servico, TaskPriority, TasksState } from '../types';
+import type { AppConfig, Ficha, PagamentoItem, PetData, Servico, TaskPriority, TasksState } from '../types';
 import { getPetsList, normalizeDateISO } from './petHelpers';
 import { DEFAULT_APP_CONFIG, DEFAULT_TASKS } from './storageSync';
 
@@ -122,6 +125,24 @@ function buildCompactPetsArray(f: Partial<Ficha>): PetData[] {
   }));
 }
 
+function sanitizePaymentsArray(raw: unknown): PagamentoItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(0, 20)
+    .filter((item) => item && typeof item === 'object')
+    .map((item, idx) => {
+      const p = item as Record<string, unknown>;
+      return {
+        id: clip(p.id || `pg-${idx + 1}`, 64) || `pg-${idx + 1}`,
+        valor: num(p.valor, 0, 10000000),
+        forma: clip(p.forma || 'Pix', 60) || 'Pix',
+        data: normalizeDateISO(clip(p.data, 24)) || clip(p.data, 24),
+        pagador: clip(p.pagador, 120),
+        obs: clip(p.obs, 200),
+      };
+    });
+}
+
 export function hydrateFichaFromFirestore(raw: Record<string, unknown>, localPhotos: Record<string, string>): Ficha {
   const f = { ...raw } as unknown as Ficha & { source?: string };
   const pets = Array.isArray(f.pets) ? f.pets : [];
@@ -129,6 +150,7 @@ export function hydrateFichaFromFirestore(raw: Record<string, unknown>, localPho
   const ent = normalizeDateISO(f.dataEntrada) || f.dataEntrada || '';
   const sai = normalizeDateISO(f.dataSaida || ent) || ent;
   const localPhoto = localPhotos[`ficha:${f.id}`] || '';
+  const pagamentos = sanitizePaymentsArray(f.pagamentos);
 
   return {
     ...f,
@@ -139,6 +161,7 @@ export function hydrateFichaFromFirestore(raw: Record<string, unknown>, localPho
     status: f.status || 'active',
     foto: f.foto || localPhoto,
     itensTrouxe: Array.isArray(f.itensTrouxe) ? f.itensTrouxe : [],
+    pagamentos,
     pets,
     petsAdicionaisData:
       Array.isArray(f.petsAdicionaisData) && f.petsAdicionaisData.length > 0
@@ -221,6 +244,7 @@ export function buildFirestoreFichaPayload(
     valorPago: opts.mode === 'client-create' ? 0 : num(ficha.valorPago, 0, 10000000),
     dataPagamento: opts.mode === 'client-create' ? '' : clip(ficha.dataPagamento, 24),
     formaPagamento: opts.mode === 'client-create' ? '' : clip(ficha.formaPagamento, 60),
+    pagamentos: opts.mode === 'client-create' ? [] : sanitizePaymentsArray(ficha.pagamentos),
     status: opts.mode === 'client-create' ? 'active' : ficha.status || 'active',
     autoCheckin: Boolean(ficha.autoCheckin),
     dataCancelamento: clip(ficha.dataCancelamento, 32),
@@ -284,6 +308,7 @@ export function buildFirestoreServicoPayload(
     valorPago: num(srv.valorPago, 0, 1000000),
     dataPagamento: normalizeDateISO(srv.dataPagamento) || clip(srv.dataPagamento, 24),
     formaPagamento: clip(srv.formaPagamento, 60),
+    pagamentos: sanitizePaymentsArray(srv.pagamentos),
     updatedAt: serverTimestamp(),
   };
   if (mode === 'create') payload.createdAt = serverTimestamp();
@@ -454,7 +479,7 @@ export async function saveAppSettingsToFirestore(
   try {
     const payload = {
       defaultDiaria: num(cfg.defaultDiaria, 0, 100000),
-      defaultPetloveTaxa: 0,
+      defaultPetloveTaxa: num(cfg.defaultPetloveTaxa, 0, 100),
       defaultTipoServico: cfg.defaultTipoServico === 'petlove' ? 'petlove' : 'particular',
       lockEnabled: Boolean(cfg.lockEnabled),
       passcodeHash: clip(cfg.passcodeHash, 128),
@@ -690,18 +715,59 @@ export async function migrateBackupToFirestore(params: {
   uid?: string;
 }): Promise<{ count: number }> {
   const normalized = normalizeLegacyBackupIds({ fichas: params.fichas, servicos: params.servicos });
-  const opMap = new Map<string, { ref: ReturnType<typeof doc>; data: Record<string, unknown>; isUpdate: boolean }>();
+
+  // Always inspect actual Firestore documents first so docs beyond limit(500) or missing createdAt never break batch writes
+  const serverMeta = new Map<string, { exists: boolean; createdAt?: Timestamp; createdByUid?: string }>();
+  try {
+    const [fSnap, sSnap, oSnap, tSnap] = await Promise.all([
+      getDocs(collection(db, 'fichas')),
+      getDocs(collection(db, 'servicos')),
+      getDocs(collection(db, 'clientesObs')),
+      getDocs(collection(db, 'tasks')),
+    ]);
+    for (const [colName, snap] of [
+      ['fichas', fSnap],
+      ['servicos', sSnap],
+      ['clientesObs', oSnap],
+      ['tasks', tSnap],
+    ] as const) {
+      for (const d of snap.docs) {
+        const data = d.data() as Record<string, unknown>;
+        serverMeta.set(`${colName}/${d.id}`, {
+          exists: true,
+          createdAt: data.createdAt instanceof Timestamp ? data.createdAt : undefined,
+          createdByUid: typeof data.createdByUid === 'string' ? data.createdByUid : undefined,
+        });
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'migration');
+  }
+
+  const opMap = new Map<string, { path: string; ref: ReturnType<typeof doc>; data: Record<string, unknown> }>();
 
   for (const f of normalized.fichas) {
     if (!f.id || f.id <= 0) continue;
     if (f.foto && f.foto.startsWith('data:image/')) {
       saveLocalPhoto('ficha', f.id, f.foto);
     }
-    const exists = params.existingFichaIds.has(f.id);
-    opMap.set(`fichas/${f.id}`, {
+    const path = `fichas/${f.id}`;
+    const meta = serverMeta.get(path);
+    const payload = buildFirestoreFichaPayload(f, { mode: 'portal-create', uid: params.uid });
+    if (meta?.exists && meta.createdAt) {
+      payload.createdAt = meta.createdAt;
+    }
+    if (meta?.exists) {
+      if (meta.createdByUid) {
+        payload.createdByUid = meta.createdByUid;
+      } else {
+        delete payload.createdByUid;
+      }
+    }
+    opMap.set(path, {
+      path,
       ref: doc(db, 'fichas', String(f.id)),
-      data: buildFirestoreFichaPayload(f, { mode: exists ? 'portal-update' : 'portal-create', uid: params.uid }),
-      isUpdate: exists,
+      data: payload,
     });
   }
 
@@ -710,28 +776,34 @@ export async function migrateBackupToFirestore(params: {
     if (s.foto && s.foto.startsWith('data:image/')) {
       saveLocalPhoto('srv', s.id, s.foto);
     }
-    const exists = params.existingServicoIds.has(s.id);
-    opMap.set(`servicos/${s.id}`, {
+    const path = `servicos/${s.id}`;
+    const meta = serverMeta.get(path);
+    const payload = buildFirestoreServicoPayload(s, 'create', params.uid);
+    if (meta?.exists && meta.createdAt) {
+      payload.createdAt = meta.createdAt;
+    }
+    opMap.set(path, {
+      path,
       ref: doc(db, 'servicos', String(s.id)),
-      data: buildFirestoreServicoPayload(s, exists ? 'update' : 'create', params.uid),
-      isUpdate: exists,
+      data: payload,
     });
   }
 
   for (const [k, note] of Object.entries(params.clientesObs || {})) {
     if (!k.trim()) continue;
     const docId = clientKeyToDocId(k);
-    const exists = params.existingObsKeys.has(k);
-    opMap.set(`clientesObs/${docId}`, {
+    const path = `clientesObs/${docId}`;
+    const meta = serverMeta.get(path);
+    opMap.set(path, {
+      path,
       ref: doc(db, 'clientesObs', docId),
       data: {
         clientKey: clip(k, 300),
         note: clip(note, 3000),
         ...(params.uid ? { updatedByUid: params.uid } : {}),
-        ...(exists ? {} : { createdAt: serverTimestamp() }),
+        createdAt: meta?.exists && meta.createdAt ? meta.createdAt : serverTimestamp(),
         updatedAt: serverTimestamp(),
       },
-      isUpdate: exists,
     });
   }
 
@@ -739,8 +811,10 @@ export async function migrateBackupToFirestore(params: {
     for (const t of params.tasks?.[priority] || []) {
       const cleanTaskId = Math.abs(Math.floor(Number(t.id) || 0));
       if (!cleanTaskId || !t.texto?.trim()) continue;
-      const exists = params.existingTaskIds.has(cleanTaskId);
-      opMap.set(`tasks/${cleanTaskId}`, {
+      const path = `tasks/${cleanTaskId}`;
+      const meta = serverMeta.get(path);
+      opMap.set(path, {
+        path,
         ref: doc(db, 'tasks', String(cleanTaskId)),
         data: {
           id: cleanTaskId,
@@ -748,30 +822,35 @@ export async function migrateBackupToFirestore(params: {
           texto: clip(t.texto, 300),
           feito: Boolean(t.feito),
           ...(params.uid ? { updatedByUid: params.uid } : {}),
-          ...(exists ? {} : { createdAt: serverTimestamp() }),
+          createdAt: meta?.exists && meta.createdAt ? meta.createdAt : serverTimestamp(),
           updatedAt: serverTimestamp(),
         },
-        isUpdate: exists,
       });
     }
   });
 
   const ops = Array.from(opMap.values());
-  const CHUNK_SIZE = 400;
-  try {
-    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+  const CHUNK_SIZE = 100;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const slice = ops.slice(i, i + CHUNK_SIZE);
+    try {
       const batch = writeBatch(db);
-      const slice = ops.slice(i, i + CHUNK_SIZE);
       for (const op of slice) {
-        if (op.isUpdate) batch.update(op.ref, op.data);
-        else batch.set(op.ref, op.data);
+        batch.set(op.ref, op.data);
       }
       await batch.commit();
+    } catch {
+      // Pinpoint individual document if a chunk fails so user knows exact doc & reason
+      for (const op of slice) {
+        try {
+          await setDoc(op.ref, op.data);
+        } catch (docErr) {
+          handleFirestoreError(docErr, OperationType.WRITE, op.path);
+        }
+      }
     }
-    return { count: ops.length };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'migration');
   }
+  return { count: ops.length };
 }
 
 export interface PortalSnapshotCallbacks {
@@ -803,20 +882,48 @@ export function subscribePortalFirestore(cb: PortalSnapshotCallbacks): Unsubscri
     }
   };
 
+  const mainFichasMap = new Map<number, Ficha>();
+  const clientFichasMap = new Map<number, Ficha>();
+
+  const emitMergedFichas = () => {
+    const merged = new Map<number, Ficha>(mainFichasMap);
+    for (const [id, f] of clientFichasMap) {
+      merged.set(id, f);
+    }
+    const list = Array.from(merged.values()).sort((a, b) => a.id - b.id);
+    const ids = new Set<number>(list.map((x) => x.id));
+    cb.onFichas(list, ids, firstFichas);
+    firstFichas = false;
+  };
+
   unsubs.push(
     onSnapshot(
-      query(collection(db, 'fichas'), limit(500)),
+      query(collection(db, 'fichas'), limit(1000)),
       (snap) => {
         const photos = loadLocalPhotosMap();
-        const ids = new Set<number>();
-        const list = snap.docs.map((d) => {
+        mainFichasMap.clear();
+        for (const d of snap.docs) {
           const item = hydrateFichaFromFirestore(d.data() as Record<string, unknown>, photos);
-          ids.add(item.id);
-          return item;
-        });
-        list.sort((a, b) => a.id - b.id);
-        cb.onFichas(list, ids, firstFichas);
-        firstFichas = false;
+          mainFichasMap.set(item.id, item);
+        }
+        emitMergedFichas();
+      },
+      (err) => handleSnapErr(err, OperationType.LIST, 'fichas'),
+    ),
+  );
+
+  // Dedicated realtime listener for public client_form submissions so they never get crowded out past limit
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'fichas'), where('source', '==', 'client_form'), limit(100)),
+      (snap) => {
+        const photos = loadLocalPhotosMap();
+        clientFichasMap.clear();
+        for (const d of snap.docs) {
+          const item = hydrateFichaFromFirestore(d.data() as Record<string, unknown>, photos);
+          clientFichasMap.set(item.id, item);
+        }
+        emitMergedFichas();
       },
       (err) => handleSnapErr(err, OperationType.LIST, 'fichas'),
     ),
@@ -837,6 +944,7 @@ export function subscribePortalFirestore(cb: PortalSnapshotCallbacks): Unsubscri
             dataInicio: normalizeDateISO(raw.dataInicio) || raw.dataInicio,
             dataFim: normalizeDateISO(raw.dataFim) || raw.dataFim,
             dataPagamento: normalizeDateISO(raw.dataPagamento) || raw.dataPagamento,
+            pagamentos: sanitizePaymentsArray(raw.pagamentos),
             foto: raw.foto || photos[`srv:${raw.id}`] || '',
           };
         });
@@ -904,7 +1012,7 @@ export function subscribePortalFirestore(cb: PortalSnapshotCallbacks): Unsubscri
         cb.onAppSettings(
           {
             defaultDiaria: d.defaultDiaria ?? DEFAULT_APP_CONFIG.defaultDiaria,
-            defaultPetloveTaxa: 0,
+            defaultPetloveTaxa: d.defaultPetloveTaxa ?? DEFAULT_APP_CONFIG.defaultPetloveTaxa,
             defaultTipoServico: d.defaultTipoServico === 'petlove' ? 'petlove' : 'particular',
             lockEnabled: Boolean(d.lockEnabled),
             passcodeHash: d.passcodeHash || '',

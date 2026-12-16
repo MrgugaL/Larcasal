@@ -388,9 +388,17 @@ input[type=radio],input[type=checkbox]{-webkit-appearance:auto;appearance:auto;c
 </div>
 
 <div class="success-screen pw" id="successScreen">
-  <div class="s-icon">🎉</div>
-  <h2>Ficha enviada!</h2>
-  <p>As informações dos pets foram enviadas com sucesso para o <strong>Lar Casal Pet</strong>!<br><br>Em breve entraremos em contato para confirmar todos os detalhes do serviço. Mal podemos esperar para conhecer seus pets! 🐾💛</p>
+  <div class="s-icon" id="successIcon">🎉</div>
+  <h2 id="successTitle">Ficha enviada!</h2>
+  <p id="successMsg">As informações dos pets foram enviadas com sucesso para o sistema do <strong>Lar Casal Pet</strong>!<br><br>Em breve entraremos em contato para confirmar todos os detalhes do serviço. Mal podemos esperar para conhecer seus pets! 🐾💛</p>
+  <div id="cloudWarnBox" style="display:none;margin:18px auto 0;max-width:460px;background:#FFF7ED;border:1.5px solid #FDBA74;border-radius:14px;padding:14px 16px;text-align:left;color:#7C2D12;font-size:13px;line-height:1.5;">
+    <strong style="display:block;margin-bottom:6px;">⚠️ Cópia enviada por e-mail, mas o portal não confirmou o recebimento automático.</strong>
+    <span id="cloudWarnDetail" style="display:block;font-size:12px;margin-bottom:10px;opacity:0.9;"></span>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" id="btnRetryCloud" onclick="retryCloudUpload()" style="background:#D36F44;color:#fff;border:none;border-radius:10px;padding:9px 14px;font-weight:700;cursor:pointer;font-size:12px;">🔄 Tentar enviar ao Portal agora</button>
+      <button type="button" id="btnCopyImportCode" onclick="copyLastImportCode()" style="background:#fff;color:#3D2618;border:1px solid #D36F44;border-radius:10px;padding:9px 14px;font-weight:700;cursor:pointer;font-size:12px;">📋 Copiar código da ficha</button>
+    </div>
+  </div>
   <button type="button" class="btn btn-next" style="margin-top:30px;max-width:320px;margin-left:auto;margin-right:auto;display:flex" onclick="location.reload()">📋 Nova ficha</button>
 </div>
 
@@ -1240,14 +1248,17 @@ async function syncDirectToCloud(data) {
     const code = 'WEB-' + String(uniqueId).slice(-4);
     const tipo = data.servicoTipo === 'creche' || data.servicoTipo === 'petsitter' ? data.servicoTipo : 'hospedagem';
 
-    const dataEntrada =
+    const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    const rawEntrada =
       tipo === 'hospedagem' ? clipStr(data.hosp_entrada, 24) :
       tipo === 'creche' ? clipStr(data.crec_data, 24) :
       clipStr(data.pet_inicio, 24);
-    const dataSaida =
+    const dataEntrada = /^\d{4}-\d{2}-\d{2}$/.test(rawEntrada) ? rawEntrada : todayIso;
+    const rawSaida =
       tipo === 'hospedagem' ? clipStr(data.hosp_saida || dataEntrada, 24) :
       tipo === 'creche' ? dataEntrada :
       clipStr(data.pet_fim || dataEntrada, 24);
+    const dataSaida = /^\d{4}-\d{2}-\d{2}$/.test(rawSaida) ? rawSaida : dataEntrada;
     const horaEntrada =
       tipo === 'hospedagem' ? clipStr(data.hosp_horaEntrada, 24) :
       tipo === 'creche' ? clipStr(data.crec_horaEntrada, 24) : '';
@@ -1413,6 +1424,40 @@ function hideLoading() {
     document.getElementById('loadingOverlay').classList.remove('show');
 }
 
+var _lastFailedFormData = null;
+var _lastImportString = '';
+
+async function retryCloudUpload() {
+  if (!_lastFailedFormData) return;
+  var btn = document.getElementById('btnRetryCloud');
+  if (btn) { btn.disabled = true; btn.textContent = 'Reenviando…'; }
+  try {
+    await syncDirectToCloud(_lastFailedFormData);
+    var box = document.getElementById('cloudWarnBox');
+    if (box) box.style.display = 'none';
+    var msgEl = document.getElementById('successMsg');
+    if (msgEl) {
+      msgEl.innerHTML = 'Tudo certo! Sua ficha agora entrou direto no Portal do <strong>Lar Casal Pet</strong>! 🐾💛';
+    }
+    showToast('✅ Ficha sincronizada com o Portal!');
+  } catch (err) {
+    showToast('⚠️ Ainda sem resposta do Portal: ' + String((err && err.message) || err));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🔄 Tentar enviar ao Portal agora'; }
+  }
+}
+
+function copyLastImportCode() {
+  if (!_lastImportString) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(_lastImportString).then(function() {
+      showToast('✅ Código IMPORT:: copiado!');
+    }).catch(function() {
+      showToast('Copie o código enviado no e-mail.');
+    });
+  }
+}
+
 async function enviarFicha(){
   if(!validateStep(3)) return;
   
@@ -1428,18 +1473,25 @@ async function enviarFicha(){
   try {
       var d = collectData();
       var emailTxt = buildEmailText(d);
+      _lastFailedFormData = d;
+      _lastImportString = 'IMPORT::' + encodeB64(JSON.stringify(d));
 
-      // 1. Envia para o banco (SEM TIMEOUT FORÇADO, ESPERA O TEMPO QUE PRECISAR)
+      // 1. Envia para o banco Firebase/Worker (com 2 tentativas)
       var cloudErr = '';
       for (var tent = 0; tent < 2; tent++) {
         try { await syncDirectToCloud(d); cloudErr = ''; break; }
-        catch(e) { cloudErr = String((e && e.message) || e); console.warn("Nuvem falhou (tentativa "+(tent+1)+")", e); }
+        catch(e) {
+          cloudErr = String((e && e.message) || e);
+          console.warn("Nuvem falhou (tentativa "+(tent+1)+")", e);
+          if (tent === 0) await new Promise(function(r){ setTimeout(r, 700); });
+        }
       }
       if (cloudErr) {
-        emailTxt += '\n\n⚠️ NÃO CHEGOU NO SISTEMA ('+cloudErr+'). Copie a linha abaixo e cole em Importar:\nIMPORT::'+encodeB64(JSON.stringify(d));
+        emailTxt += '\n\n⚠️ NÃO CHEGOU AUTOMATICAMENTE NO SISTEMA ('+cloudErr+'). Copie a linha abaixo e cole em Importar:\n' + _lastImportString;
       }
 
-      // 2. Envia e-mail
+      // 2. Envia cópia por e-mail
+      var emailOk = false;
       var ejsConfigured = Boolean(EJS_PUBLIC_KEY && EJS_SERVICE_ID && EJS_TEMPLATE_ID);
       if(ejsConfigured && typeof emailjs !== 'undefined'){
         try{
@@ -1456,53 +1508,48 @@ async function enviarFicha(){
             tipo_servico: d.servicoTipo,
             ficha_completa:emailTxt, mensagem:emailTxt, message:emailTxt
           }, { publicKey: EJS_PUBLIC_KEY });
-          
-          localStorage.removeItem('larcasalpet_backup_ficha'); // LIMPA BACKUP SE DER TUDO CERTO
-          hideLoading();
-          showSuccess(d.pets.map(p=>p.petNome).join(', '));
-          return;
+          emailOk = true;
         } catch(e){ console.warn('EmailJS falhou, tentando FormSubmit…', e); }
       }
 
-      try{
-        var fd = new FormData();
-        fd.append('_to','guga12384@gmail.com');
-        fd.append('_subject','🐾 Lar Casal Pet — Ficha ('+d.servicoTipo+') — '+d.pets.map(p=>p.petNome).join(', '));
-        fd.append('_template','box');
-        fd.append('_captcha','false');
-        fd.append('_next','about:blank');
-        fd.append('Servico', d.servicoTipo);
-        fd.append('Pets', d.pets.map(p=>p.petNome).join(', '));
-        fd.append('Tutor', d.ownerNome);
-        fd.append('Ficha_Completa', emailTxt.substring(0, 4000));
-        fd.append('Codigo_Importacao', 'IMPORT::'+encodeB64(JSON.stringify(d)));
+      if (!emailOk) {
+        try{
+          var fd = new FormData();
+          fd.append('_to','guga12384@gmail.com');
+          fd.append('_subject','🐾 Lar Casal Pet — Ficha ('+d.servicoTipo+') — '+d.pets.map(p=>p.petNome).join(', '));
+          fd.append('_template','box');
+          fd.append('_captcha','false');
+          fd.append('_next','about:blank');
+          fd.append('Servico', d.servicoTipo);
+          fd.append('Pets', d.pets.map(p=>p.petNome).join(', '));
+          fd.append('Tutor', d.ownerNome);
+          fd.append('Ficha_Completa', emailTxt.substring(0, 4000));
+          fd.append('Codigo_Importacao', _lastImportString);
 
-        var res = await fetch('https://formsubmit.co/ajax/guga12384@gmail.com',{
-          method:'POST', body:fd,
-          headers:{'Accept':'application/json'}
-        });
-        var json = await res.json().catch(function(){return {};});
-        if(json.success === 'true' || json.success === true || res.ok){
-          localStorage.removeItem('larcasalpet_backup_ficha');
-          hideLoading();
-          showSuccess(d.pets.map(p=>p.petNome).join(', '));
-          return;
+          var res = await fetch('https://formsubmit.co/ajax/guga12384@gmail.com',{
+            method:'POST', body:fd,
+            headers:{'Accept':'application/json'}
+          });
+          var json = await res.json().catch(function(){return {};});
+          if(json.success === 'true' || json.success === true || res.ok){
+            emailOk = true;
+          }
+        } catch(e){
+          console.warn('FormSubmit também falhou.', e);
         }
-        throw new Error('FormSubmit retornou erro');
-      } catch(e){ 
-        console.warn('FormSubmit também falhou.', e); 
-        if (!cloudErr) {
-          localStorage.removeItem('larcasalpet_backup_ficha');
-          hideLoading();
-          showSuccess(d.pets.map(p=>p.petNome).join(', '));
-          return;
-        }
-        throw e;
       }
+
+      if (!cloudErr || emailOk) {
+        localStorage.removeItem('larcasalpet_backup_ficha');
+        hideLoading();
+        showSuccess(d.pets.map(p=>p.petNome).join(', '), cloudErr);
+        return;
+      }
+      throw new Error(cloudErr || 'Sem conexão com Firebase e e-mail.');
       
   } catch (error) {
       hideLoading();
-      showToast('⚠️ Erro de Conexão. Seus dados foram salvos localmente.');
+      showToast('⚠️ Falha ao enviar (' + String((error && error.message) || error) + '). Dados salvos localmente.');
       
       // Restaura o botão
       btn.disabled = false;
@@ -1511,11 +1558,24 @@ async function enviarFicha(){
   }
 }
 
-function showSuccess(petsNames){
-  localStorage.removeItem('larcasalpet_backup_ficha'); // Garante limpeza
+function showSuccess(petsNames, cloudErr){
+  localStorage.removeItem('larcasalpet_backup_ficha');
   document.getElementById('formArea').style.display='none';
   document.getElementById('navArea').style.display='none';
-  // document.getElementById('successPet').textContent=petsNames;
+  var warnBox = document.getElementById('cloudWarnBox');
+  var warnDetail = document.getElementById('cloudWarnDetail');
+  var iconEl = document.getElementById('successIcon');
+  var titleEl = document.getElementById('successTitle');
+  if (cloudErr && warnBox) {
+    warnBox.style.display = 'block';
+    if (warnDetail) warnDetail.textContent = 'Motivo técnico: ' + cloudErr;
+    if (iconEl) iconEl.textContent = '✉️';
+    if (titleEl) titleEl.textContent = 'Cópia enviada por e-mail!';
+  } else if (warnBox) {
+    warnBox.style.display = 'none';
+    if (iconEl) iconEl.textContent = '🎉';
+    if (titleEl) titleEl.textContent = 'Ficha enviada!';
+  }
   document.getElementById('successScreen').classList.add('show');
   try{window.scrollTo({top:0,behavior:'smooth'});}catch(e){window.scrollTo(0,0);}
 }

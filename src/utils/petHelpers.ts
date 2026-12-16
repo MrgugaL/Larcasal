@@ -1,4 +1,4 @@
-import type { Ficha, PetData, ServiceCategory, Servico } from '../types';
+import type { Ficha, PagamentoItem, PetData, ServiceCategory, Servico } from '../types';
 
 export const ITENS_CACHORRO = [
   'Pote de água',
@@ -228,13 +228,86 @@ export function calcNights(a?: string, b?: string): number {
   return Math.max(0, Math.round((d2.getTime() - d1.getTime()) / 86400000));
 }
 
+export function getPaymentsList(item: Partial<Ficha> | Partial<Servico> | null | undefined): PagamentoItem[] {
+  if (!item) return [];
+  const rawList = Array.isArray(item.pagamentos) ? item.pagamentos : [];
+  if (rawList.length > 0) {
+    return rawList
+      .filter((p) => p && Number(p.valor) >= 0)
+      .map((p, idx) => ({
+        id: String(p.id || `pg-${idx + 1}`),
+        valor: Math.max(0, Number(p.valor) || 0),
+        forma: String(p.forma || 'Pix').trim() || 'Pix',
+        data: normalizeDateISO(p.data) || String(p.data || '').trim(),
+        pagador: String(p.pagador || '').trim(),
+        obs: String(p.obs || '').trim(),
+      }));
+  }
+  const legacyPaidVal = Math.max(0, Number(item.valorPago) || 0);
+  if (legacyPaidVal > 0) {
+    return [
+      {
+        id: 'pg-1',
+        valor: legacyPaidVal,
+        forma: String(item.formaPagamento || 'Pix').trim() || 'Pix',
+        data: normalizeDateISO(item.dataPagamento) || String(item.dataPagamento || '').trim(),
+        pagador: '',
+        obs: '',
+      },
+    ];
+  }
+  return [];
+}
+
+export function summarizePayments(
+  totalLiquido: number,
+  item: Partial<Ficha> | Partial<Servico> | null | undefined,
+): {
+  list: PagamentoItem[];
+  valorPago: number;
+  saldoRestante: number;
+  pagoIntegral: boolean;
+  adiantado: boolean;
+  formasResumo: string;
+  pagadoresResumo: string;
+} {
+  const list = getPaymentsList(item);
+  const sumFromList = list.reduce((acc, p) => acc + (Number(p.valor) || 0), 0);
+  let valorPago = list.length > 0 ? sumFromList : Math.max(0, Number(item?.valorPago) || 0);
+  if (item?.pagamentoRealizado && valorPago <= 0 && totalLiquido > 0) {
+    valorPago = totalLiquido;
+  }
+  const pagoIntegral = Boolean(item?.pagamentoRealizado) || (totalLiquido > 0 && valorPago >= totalLiquido - 0.01);
+  const effectivePaid = pagoIntegral
+    ? Math.max(valorPago, totalLiquido)
+    : Math.min(valorPago, Math.max(0, totalLiquido));
+  const saldoRestante = pagoIntegral ? 0 : Math.max(0, totalLiquido - effectivePaid);
+  const adiantado = Boolean(item?.pagamentoAdiantado) || (!pagoIntegral && effectivePaid > 0.01);
+  const formas = Array.from(new Set(list.map((p) => p.forma).filter(Boolean)));
+  const pagadores = Array.from(new Set(list.map((p) => p.pagador || '').filter(Boolean)));
+  return {
+    list,
+    valorPago: effectivePaid,
+    saldoRestante,
+    pagoIntegral,
+    adiantado,
+    formasResumo: formas.join(' + ') || String(item?.formaPagamento || '').trim(),
+    pagadoresResumo: pagadores.join(', '),
+  };
+}
+
 /**
- * Particular and Pet Love both keep full daily-rate amount (no automatic fee deduction).
+ * Computes gross total (days * daily rate + extra), deducts commission percentage when applicable,
+ * and returns net revenue (liquido).
  */
 export function calcFicha(f: Ficha) {
-  const bruto = (Number(f.numDias) || 0) * (Number(f.valorDiaria) || 0);
+  const bruto = (Number(f.numDias) || 0) * (Number(f.valorDiaria) || 0) + (Number(f.extraDiaria) || 0);
   const isPL = f.tipoServico === 'petlove';
-  return { bruto, comissao: 0, comissaoPct: 0, liquido: bruto, isPL };
+  const rawPct = Number(f.comissaoPetlove);
+  const comissaoPct = Number.isFinite(rawPct) && rawPct > 0 ? Math.min(100, Math.max(0, rawPct)) : 0;
+  const comissao = isPL || comissaoPct > 0 ? Math.max(0, bruto * (comissaoPct / 100)) : 0;
+  const liquido = Math.max(0, bruto - comissao);
+  return { bruto, comissao, comissaoPct, liquido, isPL };
 }
 
 export function getPetsList(f: (Partial<Ficha> & { petNome?: string }) | null | undefined): PetData[] {
@@ -411,6 +484,7 @@ export interface MonthlyBucket {
   liquido: number;
   pendente: number;
   bruto: number;
+  comissao: number;
   guests: number;
   staysCount: number;
   pendingCount: number;
@@ -428,6 +502,7 @@ function emptyBucket(mesAno: string): MonthlyBucket {
     liquido: 0,
     pendente: 0,
     bruto: 0,
+    comissao: 0,
     guests: 0,
     staysCount: 0,
     pendingCount: 0,
@@ -441,8 +516,8 @@ function emptyBucket(mesAno: string): MonthlyBucket {
 }
 
 /**
- * Distributes revenue accurately across nights (check-in up to night before check-out)
- * without adding a phantom extra day on checkout date, and tracks Particular vs Pet Love split.
+ * Distributes net revenue accurately across nights (check-in up to night before check-out)
+ * excluding cancelled stays, using split payment summaries, and tracking Particular vs Pet Love.
  */
 export function buildMonthlyStats(fichas: Ficha[]): MonthlyBucket[] {
   const map: Record<string, MonthlyBucket> = {};
@@ -450,8 +525,8 @@ export function buildMonthlyStats(fichas: Ficha[]): MonthlyBucket[] {
 
   for (const f of active) {
     const c = calcFicha(f);
-    const totalPaid = f.pagamentoRealizado ? c.liquido : Math.min(c.liquido, Number(f.valorPago) || 0);
-    const pendingVal = Math.max(0, c.liquido - totalPaid);
+    const paySummary = summarizePayments(c.liquido, f);
+    const pendingVal = paySummary.saldoRestante;
     const petsInFicha = Math.max(1, getPetsCount(f));
     const isPL = c.isPL;
 
@@ -462,6 +537,7 @@ export function buildMonthlyStats(fichas: Ficha[]): MonthlyBucket[] {
       b.liquido += c.liquido;
       b.pendente += pendingVal;
       b.bruto += c.bruto;
+      b.comissao += c.comissao;
       b.guests += petsInFicha;
       b.staysCount += 1;
       if (pendingVal > 0.01) b.pendingCount += 1;
@@ -482,7 +558,6 @@ export function buildMonthlyStats(fichas: Ficha[]): MonthlyBucket[] {
     const end = new Date(`${saiIso}T12:00:00`);
     const nights = Math.max(1, calcNights(entIso, saiIso));
 
-    // Count guest & stay metrics once in entry month
     const entryMonth = `${String(start.getMonth() + 1).padStart(2, '0')}/${start.getFullYear()}`;
     const entryB = (map[entryMonth] ||= emptyBucket(entryMonth));
     entryB.guests += petsInFicha;
@@ -493,6 +568,7 @@ export function buildMonthlyStats(fichas: Ficha[]): MonthlyBucket[] {
 
     const perNightLiq = c.liquido / nights;
     const perNightBruto = c.bruto / nights;
+    const perNightComissao = c.comissao / nights;
     const perNightPend = pendingVal / nights;
 
     const cur = new Date(start);
@@ -503,6 +579,7 @@ export function buildMonthlyStats(fichas: Ficha[]): MonthlyBucket[] {
       const b = (map[k] ||= emptyBucket(k));
       b.liquido += perNightLiq;
       b.bruto += perNightBruto;
+      b.comissao += perNightComissao;
       b.pendente += perNightPend;
       if (isPL) {
         b.petloveLiquido += perNightLiq;
@@ -743,8 +820,16 @@ export function buildPrintHTML(f: Ficha): string {
     })
     .join('');
 
-  const paidVal = Number(f.valorPago) || (f.pagamentoRealizado ? c.liquido : 0);
-  const balVal = Math.max(0, c.liquido - paidVal);
+  const paySummary = summarizePayments(c.liquido, f);
+  const balVal = paySummary.saldoRestante;
+  const splitRows = paySummary.list.length
+    ? `<div style="margin-top:6px;padding-top:6px;border-top:1px dashed #E6DFD5;">${paySummary.list
+        .map(
+          (pg) =>
+            `<div style="display:flex;justify-content:space-between;font-size:10px;padding:2px 0;"><span>${esc(pg.forma)}${pg.pagador ? ` · Pagador: ${esc(pg.pagador)}` : ''}${pg.data ? ` · ${esc(fmtDateBR(pg.data))}` : ''}</span><strong>${fmt(pg.valor)}</strong></div>`,
+        )
+        .join('')}</div>`
+    : '';
 
   return `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><title>Ficha ${esc(f.num)} — ${esc(petsHero)}</title>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -778,8 +863,8 @@ body{font-family:'DM Sans',Arial,sans-serif;color:#1E1E1E;font-size:11px;line-he
 <div class="block"><div class="block-title">🚨 Emergência</div><div class="block-body"><div class="item"><span class="lbl">Nome</span><span class="val">${esc(val(f.emergNome))}</span></div><div class="item"><span class="lbl">Relação</span><span class="val">${esc(val(f.emergRel))}</span></div><div class="item"><span class="lbl">Telefone</span><span class="val">${esc(val(f.emergTel))}</span></div><div class="item"><span class="lbl">Alternativo</span><span class="val">${esc(val(f.emergTel2))}</span></div></div></div>
 ${petsPrint}
 ${itensBlock}
-<div class="block"><div class="block-title">🏨 Estadia & Pagamento</div><div class="block-body"><div class="item"><span class="lbl">Entrada</span><span class="val">${esc(fmtDateBR(f.dataEntrada))} ${esc(f.horaEntrada || '')}</span></div><div class="item"><span class="lbl">Saída</span><span class="val">${esc(fmtDateBR(f.dataSaida))} ${esc(f.horaSaida || '')}</span></div><div class="item"><span class="lbl">Nº de diárias</span><span class="val">${esc(val(f.numDias))}</span></div><div class="item"><span class="lbl">Origem / Contratação</span><span class="val">${esc(tipo)}</span></div><div class="item"><span class="lbl">Situação Pagamento</span><span class="val">${f.pagamentoRealizado ? 'Pago integralmente' : balVal > 0 ? `Falta ${fmt(balVal)}` : 'Pendente'}</span></div><div class="item"><span class="lbl">Forma / Data</span><span class="val">${esc(val(f.formaPagamento))} · ${esc(fmtDateBR(f.dataPagamento))}</span></div>${f.petCama ? `<div class="item full"><span class="lbl">Dormitório / Cama</span><span class="val">${esc(f.petCama)}</span></div>` : ''}<div class="item full"><span class="lbl">Observações</span><span class="val">${esc(val(f.obsHosp))}</span></div></div></div>
-<div class="totais"><div class="tot-linha"><span>Diárias (${f.numDias || 0} × ${fmt(f.valorDiaria || 0)}) · ${esc(tipo)}</span><span><strong>${fmt(c.bruto)}</strong></span></div><div class="tot-final"><span>VALOR TOTAL</span><span class="value">${fmt(c.liquido)}</span></div></div>
+<div class="block"><div class="block-title">🏨 Estadia & Pagamento</div><div class="block-body"><div class="item"><span class="lbl">Entrada</span><span class="val">${esc(fmtDateBR(f.dataEntrada))} ${esc(f.horaEntrada || '')}</span></div><div class="item"><span class="lbl">Saída</span><span class="val">${esc(fmtDateBR(f.dataSaida))} ${esc(f.horaSaida || '')}</span></div><div class="item"><span class="lbl">Nº de diárias</span><span class="val">${esc(val(f.numDias))}</span></div><div class="item"><span class="lbl">Origem / Contratação</span><span class="val">${esc(tipo)}</span></div><div class="item"><span class="lbl">Situação Pagamento</span><span class="val">${paySummary.pagoIntegral ? 'Pago integralmente' : paySummary.adiantado ? `Pago ${fmt(paySummary.valorPago)} · Falta ${fmt(balVal)}` : balVal > 0 ? `Falta ${fmt(balVal)}` : 'Pendente'}</span></div><div class="item"><span class="lbl">Forma / Data</span><span class="val">${esc(paySummary.formasResumo || val(f.formaPagamento))} · ${esc(fmtDateBR(f.dataPagamento))}</span></div>${splitRows ? `<div class="item full"><span class="lbl">Lançamentos de Pagamento</span>${splitRows}</div>` : ''}${f.petCama ? `<div class="item full"><span class="lbl">Dormitório / Cama</span><span class="val">${esc(f.petCama)}</span></div>` : ''}<div class="item full"><span class="lbl">Observações</span><span class="val">${esc(val(f.obsHosp))}</span></div></div></div>
+<div class="totais"><div class="tot-linha"><span>Diárias (${f.numDias || 0} × ${fmt(f.valorDiaria || 0)}${f.extraDiaria ? ` + Extra ${fmt(f.extraDiaria)}` : ''}) · ${esc(tipo)}</span><span><strong>${fmt(c.bruto)}</strong></span></div>${c.comissao > 0 ? `<div class="tot-linha"><span>Taxa / Comissão (${c.comissaoPct}%)</span><span>- ${fmt(c.comissao)}</span></div>` : ''}<div class="tot-final"><span>VALOR LÍQUIDO</span><span class="value">${fmt(c.liquido)}</span></div></div>
 <div class="assinaturas"><div class="assinatura"><div class="linha"></div><div class="nome">Assinatura do Tutor</div></div><div class="assinatura"><div class="linha"></div><div class="nome">Lar Casal Pet</div></div></div>
 </body></html>`;
 }

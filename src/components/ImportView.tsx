@@ -50,19 +50,19 @@ export const ImportView: React.FC<ImportViewProps> = ({ onConfirmImport, onToast
   return (
     <div className="space-y-5">
       <section className="boutique-card overflow-hidden">
-        <div className="boutique-cfg-header flex items-center gap-3.5 px-6 py-5">
+        <div className="boutique-cfg-header flex items-center gap-3.5 px-4 py-4 sm:px-6 sm:py-5">
           <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#E6DFD5] bg-white text-[#D36F44]">
             <FileUp className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="font-display text-2xl font-bold text-[#3D2618]">Importar Ficha do Cliente</h1>
+            <h1 className="font-display text-xl font-bold text-[#3D2618] sm:text-2xl">Importar Ficha do Cliente</h1>
             <p className="mt-0.5 text-xs text-[#7A6052]">
               Cole o código JSON ou a linha <code className="rounded bg-[#EFEBE9] px-1.5 py-0.5 font-mono">IMPORT::</code> gerada pelo formulário de pré-cadastro.
             </p>
           </div>
         </div>
 
-        <div className="p-6">
+        <div className="p-4 sm:p-6">
           <div
             onClick={() => fileInputRef.current?.click()}
             onDragOver={(e) => {
@@ -75,7 +75,7 @@ export const ImportView: React.FC<ImportViewProps> = ({ onConfirmImport, onToast
               setDragging(false);
               handleFile(e.dataTransfer.files?.[0]);
             }}
-            className={`mb-5 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition-colors ${
+            className={`mb-5 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed p-6 text-center transition-colors sm:p-8 ${
               dragging
                 ? 'border-[#3D2618] bg-[#F4DFD5]'
                 : 'border-[#D36F44] bg-[#F4DFD5]/45 hover:bg-[#F4DFD5]/75'

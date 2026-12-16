@@ -1,6 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { BarChart3, Check, CheckCircle2, Eye, Plus, Search, X, XCircle } from 'lucide-react';
-import type { AppConfig, Ficha } from '../types';
+import {
+  BarChart3,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Eye,
+  Filter,
+  Plus,
+  Search,
+  X,
+  XCircle,
+} from 'lucide-react';
+import type { AppConfig, Ficha, ServiceCategory } from '../types';
 import {
   buildMonthlyStats,
   calcFicha,
@@ -12,6 +23,8 @@ import {
   getPetsList,
   getServiceMeta,
   isFichaInMonth,
+  normalizeDateISO,
+  summarizePayments,
 } from '../utils/petHelpers';
 
 interface FichasViewProps {
@@ -23,6 +36,9 @@ interface FichasViewProps {
 }
 
 type FilterMode = 'ativas' | 'all' | 'hospedado' | 'pendente' | 'completed' | 'cancelled';
+type OrigemFilter = 'all' | 'particular' | 'petlove' | 'client_form';
+type PagamentoFilter = 'all' | 'pago' | 'parcial' | 'pendente';
+type SortMode = 'recentes' | 'entrada_asc' | 'maior_valor' | 'pendente';
 
 export const FichasView: React.FC<FichasViewProps> = ({
   fichas,
@@ -33,6 +49,11 @@ export const FichasView: React.FC<FichasViewProps> = ({
   const [search, setSearch] = useState('');
   const [mesFiltro, setMesFiltro] = useState('');
   const [statusFilter, setStatusFilter] = useState<FilterMode>('ativas');
+  const [categoriaFilter, setCategoriaFilter] = useState<'all' | ServiceCategory>('all');
+  const [origemFilter, setOrigemFilter] = useState<OrigemFilter>('all');
+  const [pagamentoFilter, setPagamentoFilter] = useState<PagamentoFilter>('all');
+  const [sortBy, setSortBy] = useState<SortMode>('recentes');
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
   const meses = useMemo(() => {
     return Array.from(new Set(fichas.map((f) => f.mesAno || '').filter(Boolean))).sort((a, b) => {
@@ -42,6 +63,16 @@ export const FichasView: React.FC<FichasViewProps> = ({
     });
   }, [fichas]);
 
+  const activeExtraFilterCount = useMemo(() => {
+    let count = 0;
+    if (mesFiltro) count += 1;
+    if (categoriaFilter !== 'all') count += 1;
+    if (origemFilter !== 'all') count += 1;
+    if (pagamentoFilter !== 'all') count += 1;
+    if (sortBy !== 'recentes') count += 1;
+    return count;
+  }, [mesFiltro, categoriaFilter, origemFilter, pagamentoFilter, sortBy]);
+
   const baseMatches = useMemo(() => {
     const q = search.trim().toLowerCase();
     return fichas.filter((f) => {
@@ -49,46 +80,96 @@ export const FichasView: React.FC<FichasViewProps> = ({
         return false;
       }
       if (mesFiltro && !isFichaInMonth(f, mesFiltro)) return false;
+      if (categoriaFilter !== 'all' && getFichaCategory(f) !== categoriaFilter) return false;
+      if (origemFilter === 'particular' && f.tipoServico === 'petlove') return false;
+      if (origemFilter === 'petlove' && f.tipoServico !== 'petlove') return false;
+      if (origemFilter === 'client_form' && f.source !== 'client_form') return false;
+      if (pagamentoFilter !== 'all') {
+        const c = calcFicha(f);
+        const pay = summarizePayments(c.liquido, f);
+        if (pagamentoFilter === 'pago' && !pay.pagoIntegral) return false;
+        if (pagamentoFilter === 'parcial' && (!pay.adiantado || pay.pagoIntegral)) return false;
+        if (pagamentoFilter === 'pendente' && (pay.pagoIntegral || pay.adiantado)) return false;
+      }
       return true;
     });
-  }, [fichas, search, mesFiltro]);
+  }, [fichas, search, mesFiltro, categoriaFilter, origemFilter, pagamentoFilter]);
+
+  const sortFichas = useMemo(() => {
+    return (list: Ficha[]) => {
+      const arr = [...list];
+      if (sortBy === 'entrada_asc') {
+        return arr.sort((a, b) =>
+          (normalizeDateISO(a.dataEntrada) || '9999-99-99').localeCompare(
+            normalizeDateISO(b.dataEntrada) || '9999-99-99',
+          ),
+        );
+      }
+      if (sortBy === 'maior_valor') {
+        return arr.sort((a, b) => calcFicha(b).liquido - calcFicha(a).liquido);
+      }
+      if (sortBy === 'pendente') {
+        return arr.sort((a, b) => {
+          const pendB = b.status === 'cancelled' ? -1 : summarizePayments(calcFicha(b).liquido, b).saldoRestante;
+          const pendA = a.status === 'cancelled' ? -1 : summarizePayments(calcFicha(a).liquido, a).saldoRestante;
+          return pendB - pendA;
+        });
+      }
+      return arr.reverse();
+    };
+  }, [sortBy]);
 
   const filtered = useMemo(() => {
-    return baseMatches
-      .filter((f) => {
-        if (statusFilter === 'ativas') return f.status !== 'cancelled' && f.status !== 'completed';
-        if (statusFilter === 'hospedado') return f.status === 'hospedado';
-        if (statusFilter === 'pendente') return f.status !== 'cancelled' && !f.pagamentoRealizado;
-        if (statusFilter === 'completed') return f.status === 'completed';
-        if (statusFilter === 'cancelled') return f.status === 'cancelled';
-        return true;
-      })
-      .reverse();
-  }, [baseMatches, statusFilter]);
+    const byStatus = baseMatches.filter((f) => {
+      if (statusFilter === 'ativas') return f.status !== 'cancelled' && f.status !== 'completed';
+      if (statusFilter === 'hospedado') return f.status === 'hospedado';
+      if (statusFilter === 'pendente') {
+        if (f.status === 'cancelled') return false;
+        return !summarizePayments(calcFicha(f).liquido, f).pagoIntegral;
+      }
+      if (statusFilter === 'completed') return f.status === 'completed';
+      if (statusFilter === 'cancelled') return f.status === 'cancelled';
+      return true;
+    });
+    return sortFichas(byStatus);
+  }, [baseMatches, statusFilter, sortFichas]);
 
   const finalizadasSection = useMemo(
-    () => (statusFilter === 'ativas' ? baseMatches.filter((f) => f.status === 'completed').reverse() : []),
-    [baseMatches, statusFilter],
+    () => (statusFilter === 'ativas' ? sortFichas(baseMatches.filter((f) => f.status === 'completed')) : []),
+    [baseMatches, statusFilter, sortFichas],
   );
   const canceladasSection = useMemo(
-    () => (statusFilter === 'ativas' ? baseMatches.filter((f) => f.status === 'cancelled').reverse() : []),
-    [baseMatches, statusFilter],
+    () => (statusFilter === 'ativas' ? sortFichas(baseMatches.filter((f) => f.status === 'cancelled')) : []),
+    [baseMatches, statusFilter, sortFichas],
   );
 
-  const activeCount = fichas.filter((f) => f.status !== 'cancelled' && f.status !== 'completed').length;
-  const faturamentoTotal = fichas
-    .filter((f) => f.status !== 'cancelled')
-    .reduce((sum, f) => sum + calcFicha(f).liquido, 0);
-  const aReceberTotal = fichas
-    .filter((f) => f.status !== 'cancelled' && !f.pagamentoRealizado)
-    .reduce((sum, f) => {
-      const liq = calcFicha(f).liquido;
-      return sum + Math.max(0, liq - (Number(f.valorPago) || 0));
-    }, 0);
+  const activeCount = useMemo(
+    () => baseMatches.filter((f) => f.status !== 'cancelled' && f.status !== 'completed').length,
+    [baseMatches],
+  );
+
+  const faturamentoTotal = useMemo(
+    () =>
+      baseMatches
+        .filter((f) => f.status !== 'cancelled')
+        .reduce((sum, f) => sum + calcFicha(f).liquido, 0),
+    [baseMatches],
+  );
+
+  const aReceberTotal = useMemo(
+    () =>
+      baseMatches
+        .filter((f) => f.status !== 'cancelled')
+        .reduce((sum, f) => sum + summarizePayments(calcFicha(f).liquido, f).saldoRestante, 0),
+    [baseMatches],
+  );
 
   const monthlyReceivables = useMemo(
-    () => buildMonthlyStats(fichas.filter((f) => f.status !== 'cancelled' && f.status !== 'completed')).filter((m) => m.pendente > 0.01),
-    [fichas],
+    () =>
+      buildMonthlyStats(baseMatches.filter((f) => f.status !== 'cancelled' && f.status !== 'completed')).filter(
+        (m) => m.pendente > 0.01,
+      ),
+    [baseMatches],
   );
   const maxPending = Math.max(...monthlyReceivables.map((m) => m.pendente), 1);
 
@@ -101,21 +182,33 @@ export const FichasView: React.FC<FichasViewProps> = ({
     { id: 'all', label: 'Todas' },
   ];
 
+  const clearAllFilters = () => {
+    setMesFiltro('');
+    setSearch('');
+    setStatusFilter('ativas');
+    setCategoriaFilter('all');
+    setOrigemFilter('all');
+    setPagamentoFilter('all');
+    setSortBy('recentes');
+  };
+
+  const hasAnyFilter = Boolean(mesFiltro || search || statusFilter !== 'ativas' || activeExtraFilterCount > 0);
+
   const renderFichaCard = (f: Ficha) => {
     const c = calcFicha(f);
+    const pay = summarizePayments(c.liquido, f);
     const firstPet = getPetsList(f)[0];
     const cat = getFichaCategory(f);
     const meta = getServiceMeta(cat);
     const isCancelled = f.status === 'cancelled';
     const isCompleted = f.status === 'completed';
     const isHospedado = f.status === 'hospedado';
-    const remaining = Math.max(0, c.liquido - (Number(f.valorPago) || 0));
 
     return (
       <div
         key={f.id}
         onClick={() => onOpenFicha(f.id)}
-        className={`boutique-card flex cursor-pointer flex-wrap items-center justify-between gap-4 p-4 transition-all hover:-translate-y-0.5 ${
+        className={`boutique-card flex cursor-pointer flex-col gap-3 p-4 transition-all hover:-translate-y-0.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${
           isCancelled
             ? 'border-[#F2C7C2] bg-[#FDF8F7] opacity-85'
             : isCompleted
@@ -123,8 +216,8 @@ export const FichasView: React.FC<FichasViewProps> = ({
               : 'hover:border-[#D36F44]'
         }`}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-3.5">
-          <div className="flex h-[60px] w-[60px] shrink-0 items-center justify-center overflow-hidden rounded-2xl border-2 border-white bg-[#F4DFD5] text-base font-bold text-[#3D2618] shadow-xs">
+        <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center sm:gap-3.5">
+          <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl border-2 border-white bg-[#F4DFD5] text-base font-bold text-[#3D2618] shadow-xs sm:h-[60px] sm:w-[60px]">
             {f.foto ? (
               <img
                 src={f.foto}
@@ -138,8 +231,8 @@ export const FichasView: React.FC<FichasViewProps> = ({
           </div>
 
           <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-display text-xl font-bold text-[#3D2618]">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <span className="font-display text-lg font-bold text-[#3D2618] sm:text-xl">
                 {getPetsDisplayName(f)}
               </span>
               {f.source === 'client_form' && (
@@ -160,6 +253,11 @@ export const FichasView: React.FC<FichasViewProps> = ({
               {isHospedado && (
                 <span className="rounded-md bg-[#F4DFD5] px-2 py-0.5 text-[10px] font-bold tracking-wide text-[#D36F44]">
                   HOSPEDADO AGORA
+                </span>
+              )}
+              {c.comissao > 0 && !isCancelled && (
+                <span className="rounded-md bg-[#FFF7E6] px-2 py-0.5 text-[10px] font-bold text-[#9A6B16]">
+                  -{c.comissaoPct}% taxa
                 </span>
               )}
             </div>
@@ -184,15 +282,21 @@ export const FichasView: React.FC<FichasViewProps> = ({
             {!isCancelled && (
               <div className="mt-1 text-[11px] font-medium tabular-nums">
                 {f.valorDiaria === 0 && f.source === 'client_form' && !f._isService ? (
-                  <span className="text-[#D36F44]">Ficha enviada pelo cliente · toque para definir o valor da diária</span>
-                ) : f.pagamentoRealizado ? (
-                  <span className="text-[#1E7E48]">
-                    Pago em {fmtDateBR(f.dataPagamento)} · {f.formaPagamento || 'Forma não informada'}
-                    {f.pagamentoAdiantado ? ' · Adiantado' : ''}
+                  <span className="text-[#D36F44]">
+                    Ficha enviada pelo cliente · toque para definir o valor da diária
                   </span>
-                ) : f.pagamentoAdiantado ? (
+                ) : pay.pagoIntegral ? (
+                  <span className="text-[#1E7E48]">
+                    Pago{f.dataPagamento ? ` em ${fmtDateBR(f.dataPagamento)}` : ''} ·{' '}
+                    {pay.formasResumo || 'Forma não informada'}
+                    {pay.list.length > 1 ? ` (${pay.list.length} parcelas)` : ''}
+                    {pay.pagadoresResumo ? ` · ${pay.pagadoresResumo}` : ''}
+                  </span>
+                ) : pay.adiantado ? (
                   <span className="text-[#9A6B16]">
-                    Adiantamento recebido: {fmt(f.valorPago)} · Falta {fmt(remaining)}
+                    Recebido: {fmt(pay.valorPago)} ({pay.formasResumo || 'Adiantamento'}) · Falta{' '}
+                    {fmt(pay.saldoRestante)}
+                    {pay.pagadoresResumo ? ` · ${pay.pagadoresResumo}` : ''}
                   </span>
                 ) : (
                   <span className="text-[#C0392B]">Pagamento pendente</span>
@@ -202,59 +306,76 @@ export const FichasView: React.FC<FichasViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 tabular-nums">
-          <div className="text-right">
+        <div className="flex items-center justify-between gap-2.5 border-t border-dashed border-[#E6DFD5] pt-2.5 tabular-nums sm:justify-end sm:border-t-0 sm:pt-0">
+          <div className="text-left sm:text-right">
             <div className="font-display text-xl font-bold text-[#3D2618]">
               {isCancelled ? '—' : fmt(c.liquido)}
             </div>
+            {!isCancelled && c.comissao > 0 && (
+              <div className="text-[10px] text-[#7A6052]">Bruto {fmt(c.bruto)}</div>
+            )}
             {!isCancelled && (
               <div
                 className={`text-[11px] font-bold ${
-                  f.pagamentoRealizado ? 'text-[#1E7E48]' : f.valorDiaria === 0 && f.source === 'client_form' ? 'text-[#D36F44]' : 'text-[#C0392B]'
+                  pay.pagoIntegral
+                    ? 'text-[#1E7E48]'
+                    : f.valorDiaria === 0 && f.source === 'client_form'
+                      ? 'text-[#D36F44]'
+                      : pay.adiantado
+                        ? 'text-[#9A6B16]'
+                        : 'text-[#C0392B]'
                 }`}
               >
-                {f.pagamentoRealizado ? 'PAGO' : f.valorDiaria === 0 && f.source === 'client_form' ? 'DEFINIR DIÁRIA' : 'A RECEBER'}
+                {pay.pagoIntegral
+                  ? 'PAGO'
+                  : f.valorDiaria === 0 && f.source === 'client_form'
+                    ? 'DEFINIR DIÁRIA'
+                    : pay.adiantado
+                      ? `FALTA ${fmt(pay.saldoRestante)}`
+                      : 'A RECEBER'}
               </div>
             )}
           </div>
 
-          {!f.pagamentoRealizado && !isCancelled && (
+          <div className="flex items-center gap-2">
+            {!pay.pagoIntegral && !isCancelled && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMarkPaid(f.id);
+                }}
+                title="Confirmar pagamento integral"
+                className="inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-1.5 text-xs font-semibold text-[#1E7E48] hover:bg-[#D1FAE5]"
+              >
+                <Check className="h-3.5 w-3.5" />
+                Pagar
+              </button>
+            )}
+
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onMarkPaid(f.id);
+                onOpenFicha(f.id);
               }}
-              title="Confirmar pagamento integral"
-              className="inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-1.5 text-xs font-semibold text-[#1E7E48] hover:bg-[#D1FAE5]"
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-[#3D2618] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
             >
-              <Check className="h-3.5 w-3.5" />
-              Pagar
+              <Eye className="h-3.5 w-3.5" />
+              Ver
             </button>
-          )}
-
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenFicha(f.id);
-            }}
-            className="hidden min-h-[40px] items-center gap-1 rounded-xl bg-[#3D2618] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 sm:inline-flex"
-          >
-            <Eye className="h-3.5 w-3.5" />
-            Ver
-          </button>
+          </div>
         </div>
       </div>
     );
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 sm:space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="font-display text-3xl font-bold text-[#3D2618]">Banco de Fichas</h1>
+        <h1 className="font-display text-2xl font-bold text-[#3D2618] sm:text-3xl">Banco de Fichas</h1>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-          <div className="relative flex-1 sm:w-64">
+          <div className="relative min-w-[180px] flex-1 sm:w-64">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7A6052]" />
             <input
               type="text"
@@ -275,15 +396,15 @@ export const FichasView: React.FC<FichasViewProps> = ({
         </div>
       </div>
 
-      <section className="boutique-card p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap gap-1 rounded-xl bg-[#F8F3ED] p-1">
+      <section className="boutique-card space-y-3 p-3.5 sm:p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex max-w-full flex-nowrap gap-1 overflow-x-auto rounded-xl bg-[#F8F3ED] p-1 sm:flex-wrap">
             {filterTabs.map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setStatusFilter(tab.id)}
-                className={`min-h-[38px] whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                className={`min-h-[38px] shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                   statusFilter === tab.id
                     ? 'bg-[#3D2618] text-white'
                     : 'text-[#7A6052] hover:text-[#3D2618]'
@@ -294,27 +415,29 @@ export const FichasView: React.FC<FichasViewProps> = ({
             ))}
           </div>
 
-          <div className="flex items-center gap-2">
-            <select
-              value={mesFiltro}
-              onChange={(e) => setMesFiltro(e.target.value)}
-              className="min-h-[40px] rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] px-3 py-1.5 text-xs font-semibold text-[#3D2618] outline-none focus:border-[#D36F44]"
+          <div className="flex w-full items-center justify-between gap-2 md:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen((prev) => !prev)}
+              className="inline-flex min-h-[40px] flex-1 items-center justify-between gap-2 rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] px-3.5 py-1.5 text-xs font-semibold text-[#3D2618]"
             >
-              <option value="">Todos os meses</option>
-              {meses.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-            {(mesFiltro || search || statusFilter !== 'ativas') && (
+              <span className="inline-flex items-center gap-1.5">
+                <Filter className="h-3.5 w-3.5 text-[#D36F44]" />
+                Filtros e Ordenação
+                {activeExtraFilterCount > 0 && (
+                  <span className="rounded-md bg-[#D36F44] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                    {activeExtraFilterCount}
+                  </span>
+                )}
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 transition-transform ${mobileFiltersOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+            {hasAnyFilter && (
               <button
                 type="button"
-                onClick={() => {
-                  setMesFiltro('');
-                  setSearch('');
-                  setStatusFilter('ativas');
-                }}
+                onClick={clearAllFilters}
                 className="min-h-[40px] rounded-xl border border-[#E6DFD5] px-3 py-1.5 text-xs font-semibold text-[#3D2618] hover:bg-[#F8F3ED]"
               >
                 Limpar
@@ -322,31 +445,109 @@ export const FichasView: React.FC<FichasViewProps> = ({
             )}
           </div>
         </div>
+
+        <div
+          className={`${
+            mobileFiltersOpen ? 'grid' : 'hidden'
+          } grid-cols-1 gap-2 border-t border-dashed border-[#E6DFD5] pt-3 sm:grid-cols-2 md:flex md:flex-wrap md:items-center`}
+        >
+          <select
+            value={mesFiltro}
+            onChange={(e) => setMesFiltro(e.target.value)}
+            aria-label="Filtrar por mês"
+            className="min-h-[40px] rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] px-3 py-1.5 text-xs font-semibold text-[#3D2618] outline-none focus:border-[#D36F44]"
+          >
+            <option value="">Todos os meses</option>
+            {meses.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={categoriaFilter}
+            onChange={(e) => setCategoriaFilter(e.target.value as 'all' | ServiceCategory)}
+            aria-label="Filtrar por modalidade"
+            className="min-h-[40px] rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] px-3 py-1.5 text-xs font-semibold text-[#3D2618] outline-none focus:border-[#D36F44]"
+          >
+            <option value="all">Todas modalidades</option>
+            <option value="hospedagem">Hospedagem</option>
+            <option value="creche">Creche</option>
+            <option value="petsitter">Petsitter</option>
+          </select>
+
+          <select
+            value={origemFilter}
+            onChange={(e) => setOrigemFilter(e.target.value as OrigemFilter)}
+            aria-label="Filtrar por origem"
+            className="min-h-[40px] rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] px-3 py-1.5 text-xs font-semibold text-[#3D2618] outline-none focus:border-[#D36F44]"
+          >
+            <option value="all">Todas origens</option>
+            <option value="particular">Particular</option>
+            <option value="petlove">Pet Love</option>
+            <option value="client_form">Via Link do Cliente</option>
+          </select>
+
+          <select
+            value={pagamentoFilter}
+            onChange={(e) => setPagamentoFilter(e.target.value as PagamentoFilter)}
+            aria-label="Filtrar por pagamento"
+            className="min-h-[40px] rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] px-3 py-1.5 text-xs font-semibold text-[#3D2618] outline-none focus:border-[#D36F44]"
+          >
+            <option value="all">Qualquer pagamento</option>
+            <option value="pago">Pago integral</option>
+            <option value="parcial">Adiantado / Parcial</option>
+            <option value="pendente">Em aberto (R$ 0 pago)</option>
+          </select>
+
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as SortMode)}
+            aria-label="Ordenar fichas"
+            className="min-h-[40px] rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] px-3 py-1.5 text-xs font-semibold text-[#3D2618] outline-none focus:border-[#D36F44]"
+          >
+            <option value="recentes">Ordem: Mais recentes</option>
+            <option value="entrada_asc">Ordem: Próximo check-in</option>
+            <option value="maior_valor">Ordem: Maior líquido</option>
+            <option value="pendente">Ordem: Maior saldo a receber</option>
+          </select>
+
+          {hasAnyFilter && (
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="hidden min-h-[40px] rounded-xl border border-[#E6DFD5] px-3 py-1.5 text-xs font-semibold text-[#3D2618] hover:bg-[#F8F3ED] md:inline-flex md:items-center"
+            >
+              Limpar filtros
+            </button>
+          )}
+        </div>
       </section>
 
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-4 tabular-nums">
-        <div className="boutique-card p-4 text-center">
-          <div className="font-display text-3xl font-bold text-[#D36F44]">{activeCount}</div>
+        <div className="boutique-card p-3.5 text-center sm:p-4">
+          <div className="font-display text-2xl font-bold text-[#D36F44] sm:text-3xl">{activeCount}</div>
           <div className="mt-1 text-[11px] font-semibold uppercase tracking-wider text-[#7A6052]">
             Total Ativas
           </div>
         </div>
-        <div className="boutique-card p-4 text-center">
-          <div className="font-display text-3xl font-bold text-[#D36F44]">{filtered.length}</div>
+        <div className="boutique-card p-3.5 text-center sm:p-4">
+          <div className="font-display text-2xl font-bold text-[#D36F44] sm:text-3xl">{filtered.length}</div>
           <div className="mt-1 text-[11px] font-semibold uppercase tracking-wider text-[#7A6052]">
             Exibidas
           </div>
         </div>
-        <div className="boutique-card p-4 text-center">
-          <div className="font-display text-2xl font-bold text-[#D36F44] sm:text-3xl">
+        <div className="boutique-card p-3.5 text-center sm:p-4">
+          <div className="font-display text-xl font-bold text-[#D36F44] sm:text-3xl">
             {fmt(faturamentoTotal)}
           </div>
           <div className="mt-1 text-[11px] font-semibold uppercase tracking-wider text-[#7A6052]">
-            Faturamento Total
+            Faturamento Líquido
           </div>
         </div>
-        <div className="boutique-card p-4 text-center">
-          <div className="font-display text-2xl font-bold text-[#3D2618] sm:text-3xl">
+        <div className="boutique-card p-3.5 text-center sm:p-4">
+          <div className="font-display text-xl font-bold text-[#3D2618] sm:text-3xl">
             {fmt(aReceberTotal)}
           </div>
           <div className="mt-1 text-[11px] font-semibold uppercase tracking-wider text-[#7A6052]">
@@ -356,16 +557,16 @@ export const FichasView: React.FC<FichasViewProps> = ({
       </section>
 
       {monthlyReceivables.length > 0 && (
-        <section className="boutique-card p-5">
+        <section className="boutique-card p-4 sm:p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-[#E6DFD5] pb-3">
             <div className="flex items-center gap-2.5">
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#F4DFD5] text-[#D36F44]">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#F4DFD5] text-[#D36F44]">
                 <BarChart3 className="h-4 w-4" />
               </span>
               <div>
                 <h2 className="font-display text-xl font-bold text-[#3D2618]">A Receber por Mês</h2>
                 <p className="text-xs text-[#7A6052]">
-                  Clique em um mês para filtrar as fichas abaixo · Comparativo Particular × Pet Love
+                  Valores líquidos · clique em um mês para filtrar as fichas abaixo
                 </p>
               </div>
             </div>
@@ -449,7 +650,7 @@ export const FichasView: React.FC<FichasViewProps> = ({
       )}
 
       {finalizadasSection.length > 0 && (
-        <section className="boutique-card border-[#C8E6C9] bg-[#F7FBF8] p-5">
+        <section className="boutique-card border-[#C8E6C9] bg-[#F7FBF8] p-4 sm:p-5">
           <div className="mb-3 flex items-center gap-2.5 border-b border-[#C8E6C9] pb-2.5">
             <CheckCircle2 className="h-5 w-5 text-[#1E7E48]" />
             <h2 className="font-display text-xl font-bold text-[#1E7E48]">
@@ -461,7 +662,7 @@ export const FichasView: React.FC<FichasViewProps> = ({
       )}
 
       {canceladasSection.length > 0 && (
-        <section className="boutique-card bg-[#FCFAF9] p-5 opacity-90">
+        <section className="boutique-card bg-[#FCFAF9] p-4 opacity-90 sm:p-5">
           <div className="mb-3 flex items-center gap-2.5 border-b border-[#E6DFD5] pb-2.5">
             <XCircle className="h-5 w-5 text-[#C0392B]" />
             <h2 className="font-display text-xl font-bold text-[#7A6052]">

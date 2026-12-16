@@ -49,6 +49,22 @@ service cloud.firestore {
       return val is string && val.size() <= 500 && !val.matches('^data:.*');
     }
 
+    function isValidPaymentsList(list) {
+      return list is list
+        && list.size() <= 20
+        && (list.size() == 0 || (
+          list[0] is map
+          && list[0].keys().hasAll(['valor', 'forma', 'data'])
+          && list[0].keys().hasOnly(['id', 'valor', 'forma', 'data', 'pagador', 'obs'])
+          && list[0].valor is number && list[0].valor >= 0 && list[0].valor <= 10000000
+          && list[0].forma is string && list[0].forma.size() <= 60
+          && list[0].data is string && list[0].data.size() <= 24
+          && (!('id' in list[0]) || (list[0].id is string && list[0].id.size() <= 64))
+          && (!('pagador' in list[0]) || (list[0].pagador is string && list[0].pagador.size() <= 120))
+          && (!('obs' in list[0]) || (list[0].obs is string && list[0].obs.size() <= 200))
+        ));
+    }
+
     // =========================================================
     // VALIDATION BLUEPRINTS
     // =========================================================
@@ -67,7 +83,7 @@ service cloud.firestore {
         'dataEntrada', 'horaEntrada', 'dataSaida', 'horaSaida', 'petCama',
         'numDias', 'valorDiaria', 'extraDiaria', 'total', 'obsHosp', 'foto',
         'itensTrouxe', 'agendarLembrete', 'pagamentoRealizado', 'pagamentoAdiantado',
-        'valorPago', 'dataPagamento', 'formaPagamento', 'status', 'autoCheckin',
+        'valorPago', 'dataPagamento', 'formaPagamento', 'pagamentos', 'status', 'autoCheckin',
         'dataCancelamento', 'dataCheckout', 'pets', 'petsAdicionaisData',
         'createdByUid', 'updatedByUid', 'createdAt', 'updatedAt'
       ])
@@ -108,6 +124,7 @@ service cloud.firestore {
       && data.valorPago is number && data.valorPago >= 0 && data.valorPago <= 10000000
       && (!('dataPagamento' in data) || (data.dataPagamento is string && data.dataPagamento.size() <= 24))
       && (!('formaPagamento' in data) || (data.formaPagamento is string && data.formaPagamento.size() <= 60))
+      && (!('pagamentos' in data) || isValidPaymentsList(data.pagamentos))
       && data.status in ['active', 'hospedado', 'completed', 'cancelled']
       && (!('autoCheckin' in data) || data.autoCheckin is bool)
       && (!('dataCancelamento' in data) || (data.dataCancelamento is string && data.dataCancelamento.size() <= 32))
@@ -143,6 +160,7 @@ service cloud.firestore {
         && data.valorDiaria == 0
         && data.total == 0
         && data.comissaoPetlove == 0
+        && (!('pagamentos' in data) || data.pagamentos.size() == 0)
         && data.petNome.size() >= 1
         && data.ownerNome.size() >= 1
         && data.ownerTel.size() >= 6
@@ -162,7 +180,7 @@ service cloud.firestore {
         'id', 'tipo', 'petNome', 'dataInicio', 'dataFim', 'horaInicio', 'horaFim',
         'endereco', 'valor', 'contato', 'obs', 'foto', 'agendarLembrete',
         'pagamentoRealizado', 'pagamentoAdiantado', 'valorPago',
-        'dataPagamento', 'formaPagamento', 'updatedByUid', 'createdAt', 'updatedAt'
+        'dataPagamento', 'formaPagamento', 'pagamentos', 'updatedByUid', 'createdAt', 'updatedAt'
       ])
       && data.id is number && data.id >= 1
       && data.tipo in ['hospedagem', 'creche', 'petsitter']
@@ -182,6 +200,7 @@ service cloud.firestore {
       && data.valorPago is number && data.valorPago >= 0 && data.valorPago <= 1000000
       && (!('dataPagamento' in data) || (data.dataPagamento is string && data.dataPagamento.size() <= 24))
       && (!('formaPagamento' in data) || (data.formaPagamento is string && data.formaPagamento.size() <= 60))
+      && (!('pagamentos' in data) || isValidPaymentsList(data.pagamentos))
       && (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -263,11 +282,11 @@ service cloud.firestore {
         && isValidId(fichaId)
         && isValidFicha(incoming())
         && (!('id' in existing()) || !(existing().id is number) || incoming().id == existing().id)
-        && (!('createdAt' in existing())
+        && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
           ? incoming().createdAt == request.time
           : incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
-        && (!('createdByUid' in existing()) || !('createdByUid' in incoming()) || incoming().createdByUid == existing().createdByUid)
+        && (!('createdByUid' in existing()) || !(existing().createdByUid is string) || !('createdByUid' in incoming()) || incoming().createdByUid == existing().createdByUid)
         && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid)
         && isStaff();
       allow delete: if isValidId(fichaId) && isStaff();
@@ -287,7 +306,7 @@ service cloud.firestore {
         && isValidId(servicoId)
         && isValidServico(incoming())
         && (!('id' in existing()) || !(existing().id is number) || incoming().id == existing().id)
-        && (!('createdAt' in existing())
+        && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
           ? incoming().createdAt == request.time
           : incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
@@ -310,7 +329,7 @@ service cloud.firestore {
         && isValidId(clientDocId)
         && isValidClientObs(incoming())
         && (!('clientKey' in existing()) || incoming().clientKey == existing().clientKey || isOwnerAdmin())
-        && (!('createdAt' in existing())
+        && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
           ? incoming().createdAt == request.time
           : incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
@@ -333,7 +352,7 @@ service cloud.firestore {
         && isValidId(taskId)
         && isValidTask(incoming())
         && (!('id' in existing()) || !(existing().id is number) || incoming().id == existing().id)
-        && (!('createdAt' in existing())
+        && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
           ? incoming().createdAt == request.time
           : incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
@@ -352,7 +371,7 @@ service cloud.firestore {
         && isStaff();
       allow update: if isVerifiedEmail()
         && isValidAppSettings(incoming())
-        && (!('createdAt' in existing())
+        && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
           ? incoming().createdAt == request.time
           : incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
@@ -369,7 +388,7 @@ service cloud.firestore {
         && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid);
       allow update: if isOwnerAdmin()
         && isValidStaffSettings(incoming())
-        && (!('createdAt' in existing())
+        && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
           ? incoming().createdAt == request.time
           : incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time

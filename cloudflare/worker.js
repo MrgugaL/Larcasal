@@ -128,6 +128,7 @@ function normalizeFichaForStorage(raw, opts = {}) {
     valorPago: clientCreate ? 0 : toNum(raw.valorPago, 0, 10000000),
     dataPagamento: clientCreate ? '' : normalizeDateISO(raw.dataPagamento) || clip(raw.dataPagamento, 24),
     formaPagamento: clientCreate ? '' : clip(raw.formaPagamento, 60),
+    pagamentos: clientCreate ? [] : (Array.isArray(raw.pagamentos) ? raw.pagamentos.slice(0, 20) : []),
     status: clientCreate ? 'active' : clip(raw.status || 'active', 24) || 'active',
     autoCheckin: Boolean(raw.autoCheckin),
     dataCancelamento: clip(raw.dataCancelamento, 32),
@@ -173,6 +174,7 @@ function normalizeServicoForStorage(raw) {
     valorPago: toNum(raw.valorPago, 0, 1000000),
     dataPagamento: normalizeDateISO(raw.dataPagamento) || clip(raw.dataPagamento, 24),
     formaPagamento: clip(raw.formaPagamento, 60),
+    pagamentos: Array.isArray(raw.pagamentos) ? raw.pagamentos.slice(0, 20) : [],
     _syncUpdatedAt: Date.now(),
   };
 }
@@ -615,7 +617,7 @@ export default {
         }
         const cleanSettings = {
           defaultDiaria: toNum(body.defaultDiaria, 0, 100000),
-          defaultPetloveTaxa: 0,
+          defaultPetloveTaxa: toNum(body.defaultPetloveTaxa, 0, 100),
           defaultTipoServico: body.defaultTipoServico === 'petlove' ? 'petlove' : 'particular',
           lockEnabled: Boolean(body.lockEnabled),
           passcodeHash: clip(body.passcodeHash, 128),
