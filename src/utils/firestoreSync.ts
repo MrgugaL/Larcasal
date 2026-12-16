@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -9,7 +10,6 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
-  updateDoc,
   where,
   writeBatch,
   type Unsubscribe,
@@ -329,19 +329,37 @@ export async function submitClientFichaToFirestore(ficha: Ficha): Promise<string
 }
 
 export async function saveFichaToFirestore(ficha: Ficha, existsInCloud: boolean, uid?: string): Promise<void> {
-  const docId = String(ficha.id);
+  const docId = String(Math.abs(Math.floor(Number(ficha.id) || Date.now())));
   const path = `fichas/${docId}`;
   if (ficha.foto && ficha.foto.startsWith('data:image/')) {
     saveLocalPhoto('ficha', ficha.id, ficha.foto);
   }
+  const ref = doc(db, 'fichas', docId);
+  let opType: OperationType = existsInCloud ? OperationType.UPDATE : OperationType.CREATE;
   try {
-    if (existsInCloud) {
-      await updateDoc(doc(db, 'fichas', docId), buildFirestoreFichaPayload(ficha, { mode: 'portal-update', uid }));
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      opType = OperationType.UPDATE;
+      const existingData = snap.data() as Record<string, unknown>;
+      const payload = buildFirestoreFichaPayload(ficha, { mode: 'portal-update', uid });
+      if (typeof existingData.id === 'number' && Number.isFinite(existingData.id) && existingData.id >= 1) {
+        payload.id = existingData.id;
+      }
+      if (existingData.createdAt instanceof Timestamp) {
+        payload.createdAt = existingData.createdAt;
+      } else {
+        payload.createdAt = serverTimestamp();
+      }
+      if (typeof existingData.createdByUid === 'string' && existingData.createdByUid.trim().length > 0) {
+        payload.createdByUid = existingData.createdByUid.trim().slice(0, 128);
+      }
+      await setDoc(ref, payload);
     } else {
-      await setDoc(doc(db, 'fichas', docId), buildFirestoreFichaPayload(ficha, { mode: 'portal-create', uid }));
+      opType = OperationType.CREATE;
+      await setDoc(ref, buildFirestoreFichaPayload(ficha, { mode: 'portal-create', uid }));
     }
   } catch (err) {
-    handleFirestoreError(err, existsInCloud ? OperationType.UPDATE : OperationType.CREATE, path);
+    handleFirestoreError(err, opType, path);
   }
 }
 
@@ -355,18 +373,33 @@ export async function deleteFichaFromFirestore(fichaId: number): Promise<void> {
 }
 
 export async function saveServicoToFirestore(srv: Servico, existsInCloud: boolean, uid?: string): Promise<void> {
-  const docId = String(srv.id);
+  const docId = String(Math.abs(Math.floor(Number(srv.id) || Date.now())));
   if (srv.foto && srv.foto.startsWith('data:image/')) {
     saveLocalPhoto('srv', srv.id, srv.foto);
   }
+  const ref = doc(db, 'servicos', docId);
+  let opType: OperationType = existsInCloud ? OperationType.UPDATE : OperationType.CREATE;
   try {
-    if (existsInCloud) {
-      await updateDoc(doc(db, 'servicos', docId), buildFirestoreServicoPayload(srv, 'update', uid));
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      opType = OperationType.UPDATE;
+      const existingData = snap.data() as Record<string, unknown>;
+      const payload = buildFirestoreServicoPayload(srv, 'update', uid);
+      if (typeof existingData.id === 'number' && Number.isFinite(existingData.id) && existingData.id >= 1) {
+        payload.id = existingData.id;
+      }
+      if (existingData.createdAt instanceof Timestamp) {
+        payload.createdAt = existingData.createdAt;
+      } else {
+        payload.createdAt = serverTimestamp();
+      }
+      await setDoc(ref, payload);
     } else {
-      await setDoc(doc(db, 'servicos', docId), buildFirestoreServicoPayload(srv, 'create', uid));
+      opType = OperationType.CREATE;
+      await setDoc(ref, buildFirestoreServicoPayload(srv, 'create', uid));
     }
   } catch (err) {
-    handleFirestoreError(err, existsInCloud ? OperationType.UPDATE : OperationType.CREATE, `servicos/${docId}`);
+    handleFirestoreError(err, opType, `servicos/${docId}`);
   }
 }
 
@@ -386,16 +419,23 @@ export async function saveClientObsToFirestore(
   uid?: string,
 ): Promise<void> {
   const docId = clientKeyToDocId(clientKey);
+  const ref = doc(db, 'clientesObs', docId);
+  let opType: OperationType = existsInCloud ? OperationType.UPDATE : OperationType.CREATE;
   try {
-    if (existsInCloud) {
-      await updateDoc(doc(db, 'clientesObs', docId), {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      opType = OperationType.UPDATE;
+      const existingData = snap.data() as Record<string, unknown>;
+      await setDoc(ref, {
         clientKey: clip(clientKey, 300),
         note: clip(note, 3000),
         ...(uid ? { updatedByUid: uid } : {}),
+        createdAt: existingData.createdAt instanceof Timestamp ? existingData.createdAt : serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
-      await setDoc(doc(db, 'clientesObs', docId), {
+      opType = OperationType.CREATE;
+      await setDoc(ref, {
         clientKey: clip(clientKey, 300),
         note: clip(note, 3000),
         ...(uid ? { updatedByUid: uid } : {}),
@@ -404,7 +444,7 @@ export async function saveClientObsToFirestore(
       });
     }
   } catch (err) {
-    handleFirestoreError(err, existsInCloud ? OperationType.UPDATE : OperationType.CREATE, `clientesObs/${docId}`);
+    handleFirestoreError(err, opType, `clientesObs/${docId}`);
   }
 }
 
@@ -476,26 +516,25 @@ export async function saveAppSettingsToFirestore(
   existsInCloud: boolean,
   uid?: string,
 ): Promise<void> {
+  const ref = doc(db, 'settings', 'app');
+  let opType: OperationType = existsInCloud ? OperationType.UPDATE : OperationType.CREATE;
   try {
-    const payload = {
+    const snap = await getDoc(ref);
+    opType = snap.exists() ? OperationType.UPDATE : OperationType.CREATE;
+    const existingData = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+    await setDoc(ref, {
       defaultDiaria: num(cfg.defaultDiaria, 0, 100000),
       defaultPetloveTaxa: num(cfg.defaultPetloveTaxa, 0, 100),
       defaultTipoServico: cfg.defaultTipoServico === 'petlove' ? 'petlove' : 'particular',
       lockEnabled: Boolean(cfg.lockEnabled),
       passcodeHash: clip(cfg.passcodeHash, 128),
       ...(uid ? { updatedByUid: uid } : {}),
+      createdAt:
+        existingData?.createdAt instanceof Timestamp ? existingData.createdAt : serverTimestamp(),
       updatedAt: serverTimestamp(),
-    };
-    if (existsInCloud) {
-      await updateDoc(doc(db, 'settings', 'app'), payload);
-    } else {
-      await setDoc(doc(db, 'settings', 'app'), {
-        ...payload,
-        createdAt: serverTimestamp(),
-      });
-    }
+    });
   } catch (err) {
-    handleFirestoreError(err, existsInCloud ? OperationType.UPDATE : OperationType.CREATE, 'settings/app');
+    handleFirestoreError(err, opType, 'settings/app');
   }
 }
 
@@ -512,22 +551,21 @@ export async function saveStaffEmailsToFirestore(
     ),
   ).slice(0, 10);
 
+  const ref = doc(db, 'settings', 'staff');
+  let opType: OperationType = existsInCloud ? OperationType.UPDATE : OperationType.CREATE;
   try {
-    const payload = {
+    const snap = await getDoc(ref);
+    opType = snap.exists() ? OperationType.UPDATE : OperationType.CREATE;
+    const existingData = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+    await setDoc(ref, {
       emails: normalized,
       ...(uid ? { updatedByUid: uid } : {}),
+      createdAt:
+        existingData?.createdAt instanceof Timestamp ? existingData.createdAt : serverTimestamp(),
       updatedAt: serverTimestamp(),
-    };
-    if (existsInCloud) {
-      await updateDoc(doc(db, 'settings', 'staff'), payload);
-    } else {
-      await setDoc(doc(db, 'settings', 'staff'), {
-        ...payload,
-        createdAt: serverTimestamp(),
-      });
-    }
+    });
   } catch (err) {
-    handleFirestoreError(err, existsInCloud ? OperationType.UPDATE : OperationType.CREATE, 'settings/staff');
+    handleFirestoreError(err, opType, 'settings/staff');
   }
 }
 

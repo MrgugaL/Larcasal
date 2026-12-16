@@ -281,7 +281,7 @@ service cloud.firestore {
       allow update: if isVerifiedEmail()
         && isValidId(fichaId)
         && isValidFicha(incoming())
-        && (!('id' in existing()) || !(existing().id is number) || incoming().id == existing().id)
+        && (!('id' in existing()) || !(existing().id is number) || existing().id < 1 || incoming().id == existing().id)
         && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
           ? incoming().createdAt == request.time
           : incoming().createdAt == existing().createdAt)
@@ -305,7 +305,7 @@ service cloud.firestore {
       allow update: if isVerifiedEmail()
         && isValidId(servicoId)
         && isValidServico(incoming())
-        && (!('id' in existing()) || !(existing().id is number) || incoming().id == existing().id)
+        && (!('id' in existing()) || !(existing().id is number) || existing().id < 1 || incoming().id == existing().id)
         && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
           ? incoming().createdAt == request.time
           : incoming().createdAt == existing().createdAt)
@@ -351,7 +351,7 @@ service cloud.firestore {
       allow update: if isVerifiedEmail()
         && isValidId(taskId)
         && isValidTask(incoming())
-        && (!('id' in existing()) || !(existing().id is number) || incoming().id == existing().id)
+        && (!('id' in existing()) || !(existing().id is number) || existing().id < 1 || incoming().id == existing().id)
         && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
           ? incoming().createdAt == request.time
           : incoming().createdAt == existing().createdAt)
