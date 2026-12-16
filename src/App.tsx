@@ -35,6 +35,7 @@ import {
   deleteServicoFromCloudflare,
   fetchCloudflareBootstrap,
   getEffectiveWorkerUrl,
+  isD1DatabaseId,
   migrateBackupToCloudflare,
   normalizeWorkerUrl,
   saveAppSettingsToCloudflare,
@@ -815,6 +816,11 @@ export default function App() {
   };
 
   const handleConnectCloudflareWorker = async (rawUrl: string) => {
+    if (isD1DatabaseId(rawUrl)) {
+      throw new Error(
+        'Esse código é o Database ID do banco D1 (lar-casal-pet-db), que já está no wrangler.toml. Aqui cole a URL .workers.dev do Worker após rodar "npx wrangler deploy".',
+      );
+    }
     const cleanUrl = normalizeWorkerUrl(rawUrl);
     if (!cleanUrl) {
       const next: AppConfig = { ...config, workerApiUrl: '' };

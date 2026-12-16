@@ -4,5 +4,5 @@ compatibility_date = "2026-12-01"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "larcasalpet-db"
-database_id = "SUBSTITUA_PELO_SEU_DATABASE_ID"
+database_name = "lar-casal-pet-db"
+database_id = "d42638da-2f08-4c76-98e9-c892ba24fbde"

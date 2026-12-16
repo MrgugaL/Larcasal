@@ -134,10 +134,9 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   const previewBruto = diariaNum * 3;
 
   const wranglerCommands = [
-    'npx wrangler d1 create larcasalpet-db',
-    '# Cole o database_id gerado no wrangler.toml e execute:',
-    'npx wrangler d1 execute larcasalpet-db --remote --file=schema.sql',
-    'npx wrangler d1 execute larcasalpet-db --remote --file=seed.sql',
+    '# wrangler.toml já configurado com lar-casal-pet-db (d42638da-2f08-4c76-98e9-c892ba24fbde)',
+    'npx wrangler d1 execute lar-casal-pet-db --remote --file=schema.sql',
+    'npx wrangler d1 execute lar-casal-pet-db --remote --file=seed.sql',
     'npx wrangler deploy',
   ].join('\n');
 
@@ -412,7 +411,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
               )}
             </div>
             <p className="mt-1 text-xs text-[#7A6052]">
-              Cole a URL do seu Worker publicado no Cloudflare (ex: <code className="rounded bg-white px-1">https://larcasalpet-api.sua-conta.workers.dev</code>). A autorização pela conta Google continua ativa automaticamente.
+              Banco D1 vinculado: <code className="rounded bg-white px-1 font-semibold text-[#3D2618]">lar-casal-pet-db</code> (ID <code className="rounded bg-white px-1">d42638da-2f08-4c76-98e9-c892ba24fbde</code>). Após rodar <code className="rounded bg-white px-1">npx wrangler deploy</code>, cole aqui a URL <code className="rounded bg-white px-1">https://...workers.dev</code> do Worker.
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               <input

@@ -14,9 +14,19 @@ export class CloudflareAuthError extends Error {
   }
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isD1DatabaseId(raw?: string | null): boolean {
+  const s = String(raw ?? '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '');
+  return UUID_PATTERN.test(s);
+}
+
 export function normalizeWorkerUrl(raw?: string | null): string {
   const s = String(raw ?? '').trim().replace(/\/+$/, '');
-  if (!s) return '';
+  if (!s || isD1DatabaseId(s)) return '';
   if (/^https?:\/\//i.test(s)) return s;
   return `https://${s}`;
 }
