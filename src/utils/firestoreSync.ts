@@ -18,7 +18,7 @@ import {
   type DocumentReference,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { OperationType, db, handleFirestoreError } from '../firebase';
+import { OperationType, auth, db, firebaseConfig, handleFirestoreError } from '../firebase';
 import type { AppConfig, Ficha, PagamentoItem, PetData, Servico, TaskPriority, TasksState } from '../types';
 import { getPetsList, normalizeDateISO } from './petHelpers';
 import { DEFAULT_APP_CONFIG, DEFAULT_TASKS } from './storageSync';
@@ -262,6 +262,7 @@ export function buildFirestoreFichaPayload(
             ? 'cancelled'
             : 'active';
 
+  const pagamentos = opts.mode === 'client-create' ? [] : sanitizePaymentsArray(ficha.pagamentos);
   const base: Record<string, unknown> = {
     id: Math.max(1, Math.abs(Math.floor(Number(ficha.id) || Date.now()))),
     num: clip(ficha.num || '001', 24) || '001',
@@ -301,7 +302,7 @@ export function buildFirestoreFichaPayload(
     valorPago: opts.mode === 'client-create' ? 0 : num(ficha.valorPago, 0, 10000000),
     dataPagamento: opts.mode === 'client-create' ? '' : clip(ficha.dataPagamento, 24),
     formaPagamento: opts.mode === 'client-create' ? '' : clip(ficha.formaPagamento, 60),
-    pagamentos: opts.mode === 'client-create' ? [] : sanitizePaymentsArray(ficha.pagamentos),
+    ...(pagamentos.length > 0 ? { pagamentos } : {}),
     status: resolvedStatus,
     autoCheckin: Boolean(ficha.autoCheckin),
     dataCancelamento: clip(ficha.dataCancelamento, 32),
@@ -347,6 +348,7 @@ export function buildFirestoreServicoPayload(
   mode: 'create' | 'update',
   uid?: string,
 ): Record<string, unknown> {
+  const pagamentos = sanitizePaymentsArray(srv.pagamentos);
   const payload: Record<string, unknown> = {
     id: Math.max(1, Math.abs(Math.floor(Number(srv.id) || Date.now()))),
     tipo: srv.tipo === 'hospedagem' || srv.tipo === 'petsitter' ? srv.tipo : 'creche',
@@ -366,7 +368,7 @@ export function buildFirestoreServicoPayload(
     valorPago: num(srv.valorPago, 0, 1000000),
     dataPagamento: normalizeDateISO(srv.dataPagamento) || clip(srv.dataPagamento, 24),
     formaPagamento: clip(srv.formaPagamento, 60),
-    pagamentos: sanitizePaymentsArray(srv.pagamentos),
+    ...(pagamentos.length > 0 ? { pagamentos } : {}),
     updatedAt: serverTimestamp(),
   };
   if (mode === 'create') payload.createdAt = serverTimestamp();
@@ -409,6 +411,10 @@ export async function saveFichaToFirestore(ficha: Ficha, existsInCloud: boolean,
       if (typeof existingData.createdByUid === 'string' && existingData.createdByUid.length <= 128) {
         payload.createdByUid = existingData.createdByUid;
       }
+      const localSchemaErrors = validateFichaPayloadForRules(payload);
+      if (localSchemaErrors.length > 0) {
+        throw new Error(`Validação prévia da ficha falhou: ${localSchemaErrors.join('; ')}`);
+      }
       debugMeta = {
         docId,
         existedOnServer: true,
@@ -423,6 +429,10 @@ export async function saveFichaToFirestore(ficha: Ficha, existsInCloud: boolean,
     } else {
       opType = OperationType.CREATE;
       const payload = buildFirestoreFichaPayload(ficha, { mode: 'portal-create', uid });
+      const localSchemaErrors = validateFichaPayloadForRules(payload);
+      if (localSchemaErrors.length > 0) {
+        throw new Error(`Validação prévia da ficha falhou: ${localSchemaErrors.join('; ')}`);
+      }
       debugMeta = { docId, existedOnServer: false, incomingId: payload.id };
       await setDoc(ref, payload);
     }
@@ -459,10 +469,19 @@ export async function saveServicoToFirestore(srv: Servico, existsInCloud: boolea
       }
       const existingCreatedAt = extractFirestoreTimestamp(existingData.createdAt);
       payload.createdAt = existingCreatedAt ?? serverTimestamp();
+      const localErrors = validateServicoPayloadForRules(payload);
+      if (localErrors.length > 0) {
+        throw new Error(`Validação prévia do serviço falhou: ${localErrors.join('; ')}`);
+      }
       await setDoc(ref, payload);
     } else {
       opType = OperationType.CREATE;
-      await setDoc(ref, buildFirestoreServicoPayload(srv, 'create', uid));
+      const payload = buildFirestoreServicoPayload(srv, 'create', uid);
+      const localErrors = validateServicoPayloadForRules(payload);
+      if (localErrors.length > 0) {
+        throw new Error(`Validação prévia do serviço falhou: ${localErrors.join('; ')}`);
+      }
+      await setDoc(ref, payload);
     }
   } catch (err) {
     handleFirestoreError(err, opType, `servicos/${docId}`);
@@ -1162,5 +1181,442 @@ export function subscribePortalFirestore(cb: PortalSnapshotCallbacks): Unsubscri
 
   return () => {
     unsubs.forEach((u) => u());
+  };
+}
+
+export const FICHA_REQUIRED_KEYS = [
+  'id', 'num', 'dataCriacao', 'mesAno', 'source', '_importada',
+  'categoriaServico', 'tipoServico', 'comissaoPetlove', 'petNome',
+  'ownerNome', 'ownerTel', 'dataEntrada', 'dataSaida', 'numDias',
+  'valorDiaria', 'total', 'pagamentoRealizado', 'pagamentoAdiantado',
+  'valorPago', 'status', 'createdAt', 'updatedAt',
+] as const;
+
+export const FICHA_ALLOWED_KEYS = new Set<string>([
+  ...FICHA_REQUIRED_KEYS,
+  '_isService', '_serviceId', 'ownerEmail', 'ownerEnd',
+  'emergNome', 'emergRel', 'emergTel', 'emergTel2',
+  'horaEntrada', 'horaSaida', 'petCama', 'extraDiaria', 'obsHosp', 'foto',
+  'itensTrouxe', 'agendarLembrete', 'dataPagamento', 'formaPagamento',
+  'pagamentos', 'autoCheckin', 'dataCancelamento', 'dataCheckout',
+  'pets', 'petsAdicionaisData', 'createdByUid', 'updatedByUid',
+]);
+
+export const SERVICO_REQUIRED_KEYS = [
+  'id', 'tipo', 'petNome', 'dataInicio', 'valor',
+  'pagamentoRealizado', 'pagamentoAdiantado', 'valorPago',
+  'createdAt', 'updatedAt',
+] as const;
+
+export const SERVICO_ALLOWED_KEYS = new Set<string>([
+  ...SERVICO_REQUIRED_KEYS,
+  'dataFim', 'horaInicio', 'horaFim', 'endereco', 'contato', 'obs', 'foto',
+  'agendarLembrete', 'dataPagamento', 'formaPagamento', 'pagamentos', 'updatedByUid',
+]);
+
+export function validateFichaPayloadForRules(data: Record<string, unknown>): string[] {
+  const errors: string[] = [];
+  for (const req of FICHA_REQUIRED_KEYS) {
+    if (data[req] === undefined || data[req] === null) {
+      errors.push(`campo obrigatório ausente: ${req}`);
+    }
+  }
+  for (const k of Object.keys(data)) {
+    if (!FICHA_ALLOWED_KEYS.has(k)) {
+      errors.push(`chave não permitida nas regras: ${k}`);
+    }
+  }
+  if (typeof data.id !== 'number' || !Number.isFinite(data.id) || data.id < 1) {
+    errors.push('id deve ser número >= 1');
+  }
+  if (typeof data.num !== 'string' || data.num.length > 24) errors.push('num inválido');
+  if (typeof data.dataCriacao !== 'string' || data.dataCriacao.length > 32) errors.push('dataCriacao inválida');
+  if (typeof data.mesAno !== 'string' || data.mesAno.length > 16) errors.push('mesAno inválido');
+  if (data.source !== 'portal' && data.source !== 'client_form') errors.push('source inválido');
+  if (typeof data._importada !== 'boolean') errors.push('_importada inválido');
+  if (data.categoriaServico !== 'hospedagem' && data.categoriaServico !== 'creche' && data.categoriaServico !== 'petsitter') {
+    errors.push('categoriaServico inválido');
+  }
+  if (typeof data.tipoServico !== 'string' || data.tipoServico.length > 32) errors.push('tipoServico inválido');
+  if (typeof data.petNome !== 'string' || data.petNome.length > 120) errors.push('petNome inválido');
+  if (typeof data.ownerNome !== 'string' || data.ownerNome.length > 160) errors.push('ownerNome inválido');
+  if (typeof data.ownerTel !== 'string' || data.ownerTel.length > 40) errors.push('ownerTel inválido');
+  if (typeof data.foto === 'string' && (data.foto.length > 500 || data.foto.startsWith('data:'))) {
+    errors.push('foto inválida (URL > 500 ou data URI)');
+  }
+  if (data.status !== 'active' && data.status !== 'hospedado' && data.status !== 'completed' && data.status !== 'cancelled') {
+    errors.push('status inválido');
+  }
+  if (Array.isArray(data.pagamentos)) {
+    if (data.pagamentos.length > 20) errors.push('pagamentos excede 20 itens');
+    if (data.pagamentos.length > 0) {
+      const p0 = data.pagamentos[0] as Record<string, unknown>;
+      if (!p0 || typeof p0.valor !== 'number' || typeof p0.forma !== 'string' || typeof p0.data !== 'string') {
+        errors.push('pagamentos[0] inválido');
+      }
+    }
+  }
+  if (Array.isArray(data.pets) && data.pets.length > 0) {
+    const pet0 = data.pets[0] as Record<string, unknown>;
+    if (!pet0 || typeof pet0.petNome !== 'string' || pet0.petNome.length > 120) {
+      errors.push('pets[0].petNome inválido');
+    }
+  }
+  return errors;
+}
+
+export function validateServicoPayloadForRules(data: Record<string, unknown>): string[] {
+  const errors: string[] = [];
+  for (const req of SERVICO_REQUIRED_KEYS) {
+    if (data[req] === undefined || data[req] === null) {
+      errors.push(`campo obrigatório ausente: ${req}`);
+    }
+  }
+  for (const k of Object.keys(data)) {
+    if (!SERVICO_ALLOWED_KEYS.has(k)) {
+      errors.push(`chave não permitida nas regras: ${k}`);
+    }
+  }
+  if (typeof data.id !== 'number' || !Number.isFinite(data.id) || data.id < 1) {
+    errors.push('id deve ser número >= 1');
+  }
+  if (data.tipo !== 'hospedagem' && data.tipo !== 'creche' && data.tipo !== 'petsitter') {
+    errors.push('tipo inválido');
+  }
+  if (typeof data.foto === 'string' && (data.foto.length > 500 || data.foto.startsWith('data:'))) {
+    errors.push('foto inválida');
+  }
+  return errors;
+}
+
+function inspectServerDocumentForLegacyIssues(
+  kind: 'fichas' | 'servicos',
+  data: Record<string, unknown>,
+): string[] {
+  const reasons: string[] = [];
+  const required = kind === 'fichas' ? FICHA_REQUIRED_KEYS : SERVICO_REQUIRED_KEYS;
+  const allowed = kind === 'fichas' ? FICHA_ALLOWED_KEYS : SERVICO_ALLOWED_KEYS;
+
+  if (!extractFirestoreTimestamp(data.createdAt)) {
+    reasons.push('createdAt ausente ou não é timestamp');
+  }
+  if (typeof data.id !== 'number' || !Number.isFinite(data.id) || data.id < 1) {
+    reasons.push('id numérico ausente ou < 1');
+  }
+  const missingReq = required.filter((k) => data[k] === undefined || data[k] === null);
+  if (missingReq.length > 0) {
+    reasons.push(`campos obrigatórios ausentes (${missingReq.slice(0, 4).join(', ')})`);
+  }
+  const extraKeys = Object.keys(data).filter((k) => !allowed.has(k));
+  if (extraKeys.length > 0) {
+    reasons.push(`chaves extras legadas (${extraKeys.slice(0, 4).join(', ')})`);
+  }
+  if (typeof data.foto === 'string' && data.foto.startsWith('data:')) {
+    reasons.push('foto em base64 inline');
+  }
+  if (kind === 'fichas' && typeof data.mesAno === 'string' && data.mesAno.length > 16) {
+    reasons.push('mesAno acima de 16 caracteres');
+  }
+  return reasons;
+}
+
+export interface DiagnosticCheckItem {
+  id: string;
+  label: string;
+  status: 'ok' | 'warn' | 'error';
+  detail: string;
+}
+
+export interface FirebaseDiagnosticReport {
+  ranAt: string;
+  projectId: string;
+  databaseId: string;
+  userEmail: string;
+  emailVerified: boolean;
+  uid: string;
+  checks: DiagnosticCheckItem[];
+  legacyIssues: Array<{
+    collection: 'fichas' | 'servicos';
+    docId: string;
+    name: string;
+    reasons: string[];
+  }>;
+  rulesOutOfSyncSuspected: boolean;
+}
+
+export async function runFirebaseDiagnostic(uid?: string): Promise<FirebaseDiagnosticReport> {
+  const currentUser = auth.currentUser;
+  const userEmail = currentUser?.email || '';
+  const emailVerified = Boolean(currentUser?.emailVerified);
+  const resolvedUid = uid || currentUser?.uid || '';
+  const checks: DiagnosticCheckItem[] = [];
+  const legacyIssues: FirebaseDiagnosticReport['legacyIssues'] = [];
+  let rulesOutOfSyncSuspected = false;
+
+  // 1. Auth verification
+  if (!currentUser || !emailVerified || !userEmail) {
+    checks.push({
+      id: 'auth',
+      label: 'Autenticação Google verificada',
+      status: 'error',
+      detail: 'Sessão ausente ou e-mail não verificado pelo Google.',
+    });
+  } else {
+    checks.push({
+      id: 'auth',
+      label: 'Autenticação Google verificada',
+      status: 'ok',
+      detail: `${userEmail} · UID ${resolvedUid.slice(0, 10)}...`,
+    });
+  }
+
+  // 2. Named DB connection read test
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    checks.push({
+      id: 'connection',
+      label: 'Leitura no banco nomeado',
+      status: 'ok',
+      detail: `Banco ${firebaseConfig.firestoreDatabaseId} respondeu no servidor.`,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const isPerm = msg.toLowerCase().includes('permission');
+    if (isPerm) rulesOutOfSyncSuspected = true;
+    checks.push({
+      id: 'connection',
+      label: 'Leitura no banco nomeado',
+      status: 'error',
+      detail: msg,
+    });
+  }
+
+  // 3. Server schema audit across fichas & servicos
+  let scannedFichas = 0;
+  let scannedServicos = 0;
+  try {
+    const [fSnap, sSnap] = await Promise.all([
+      getDocsFromServer(query(collection(db, 'fichas'), limit(500))),
+      getDocsFromServer(query(collection(db, 'servicos'), limit(500))),
+    ]);
+    scannedFichas = fSnap.size;
+    scannedServicos = sSnap.size;
+
+    for (const d of fSnap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      const reasons = inspectServerDocumentForLegacyIssues('fichas', data);
+      if (reasons.length > 0) {
+        legacyIssues.push({
+          collection: 'fichas',
+          docId: d.id,
+          name: String(data.petNome || d.id),
+          reasons,
+        });
+      }
+    }
+    for (const d of sSnap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      const reasons = inspectServerDocumentForLegacyIssues('servicos', data);
+      if (reasons.length > 0) {
+        legacyIssues.push({
+          collection: 'servicos',
+          docId: d.id,
+          name: String(data.petNome || d.id),
+          reasons,
+        });
+      }
+    }
+
+    checks.push({
+      id: 'audit',
+      label: 'Auditoria de esquema no servidor',
+      status: legacyIssues.length > 0 ? 'warn' : 'ok',
+      detail:
+        legacyIssues.length > 0
+          ? `${scannedFichas} ficha(s) e ${scannedServicos} serviço(s) analisados · ${legacyIssues.length} com pendência de normalização.`
+          : `${scannedFichas} ficha(s) e ${scannedServicos} serviço(s) analisados · todos compatíveis com o esquema atual.`,
+    });
+  } catch (err) {
+    checks.push({
+      id: 'audit',
+      label: 'Auditoria de esquema no servidor',
+      status: 'error',
+      detail: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  // 4. Safe round-trip write/update probe on temporary ficha document
+  const probeId = 999999999999;
+  const probeRef = doc(db, 'fichas', String(probeId));
+  try {
+    const baseProbeFicha: Ficha = {
+      id: probeId,
+      num: 'TST',
+      dataCriacao: new Date().toLocaleDateString('pt-BR'),
+      mesAno: '12/2026',
+      source: 'portal',
+      _importada: false,
+      categoriaServico: 'hospedagem',
+      tipoServico: 'particular',
+      comissaoPetlove: 0,
+      petNome: 'Sonda Diagnostico',
+      ownerNome: 'Teste Sistema',
+      ownerTel: '0000000000',
+      dataEntrada: '2026-12-17',
+      dataSaida: '2026-12-18',
+      numDias: 1,
+      valorDiaria: 65,
+      extraDiaria: 0,
+      total: 65,
+      obsHosp: '',
+      foto: '',
+      itensTrouxe: [],
+      agendarLembrete: false,
+      pagamentoRealizado: false,
+      pagamentoAdiantado: false,
+      valorPago: 0,
+      dataPagamento: '',
+      formaPagamento: '',
+      pagamentos: [{ id: 'pg-probe', valor: 10, forma: 'Pix', data: '2026-12-17', pagador: 'Teste' }],
+      status: 'active',
+    };
+
+    const createPayload = buildFirestoreFichaPayload(baseProbeFicha, {
+      mode: 'portal-create',
+      uid: resolvedUid || undefined,
+    });
+    await setDoc(probeRef, createPayload);
+
+    const serverSnap = await getDocFromServer(probeRef);
+    const createdAtTs = serverSnap.exists()
+      ? extractFirestoreTimestamp((serverSnap.data() as Record<string, unknown>).createdAt)
+      : null;
+
+    const updatePayload = buildFirestoreFichaPayload(
+      { ...baseProbeFicha, status: 'completed', dataCheckout: new Date().toLocaleDateString('pt-BR') },
+      { mode: 'portal-update', uid: resolvedUid || undefined },
+    );
+    updatePayload.createdAt = createdAtTs ?? serverTimestamp();
+    if (resolvedUid) updatePayload.createdByUid = resolvedUid;
+    await setDoc(probeRef, updatePayload);
+
+    checks.push({
+      id: 'write-probe',
+      label: 'Teste real de criação + atualização (Checkout)',
+      status: 'ok',
+      detail: 'Gravação e atualização com pagamentos e checkout aceitas pelas regras ativas no servidor.',
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes('permission')) {
+      rulesOutOfSyncSuspected = true;
+    }
+    checks.push({
+      id: 'write-probe',
+      label: 'Teste real de criação + atualização (Checkout)',
+      status: 'error',
+      detail: msg.toLowerCase().includes('permission')
+        ? 'Regras ativas no banco nomeado rejeitaram a sonda de atualização/pagamentos. Copie e publique o firestore.rules no Firebase Console.'
+        : msg,
+    });
+  } finally {
+    try {
+      await deleteDoc(probeRef);
+    } catch {
+      // Ignore cleanup errors on probe doc
+    }
+  }
+
+  return {
+    ranAt: new Date().toLocaleTimeString('pt-BR'),
+    projectId: firebaseConfig.projectId,
+    databaseId: firebaseConfig.firestoreDatabaseId,
+    userEmail,
+    emailVerified,
+    uid: resolvedUid,
+    checks,
+    legacyIssues,
+    rulesOutOfSyncSuspected,
+  };
+}
+
+export async function repairLegacyFirestoreRecords(uid?: string): Promise<{
+  checkedFichas: number;
+  repairedFichas: number;
+  checkedServicos: number;
+  repairedServicos: number;
+  failed: Array<{ path: string; error: string }>;
+}> {
+  const photos = loadLocalPhotosMap();
+  const [fSnap, sSnap] = await Promise.all([
+    getDocsFromServer(query(collection(db, 'fichas'), limit(500))),
+    getDocsFromServer(query(collection(db, 'servicos'), limit(500))),
+  ]);
+
+  let repairedFichas = 0;
+  let repairedServicos = 0;
+  const failed: Array<{ path: string; error: string }> = [];
+
+  for (const d of fSnap.docs) {
+    const raw = d.data() as Record<string, unknown>;
+    const issues = inspectServerDocumentForLegacyIssues('fichas', raw);
+    if (issues.length === 0) continue;
+
+    try {
+      const hydrated = hydrateFichaFromFirestore(raw, photos);
+      if (typeof raw.foto === 'string' && raw.foto.startsWith('data:image/')) {
+        saveLocalPhoto('ficha', hydrated.id, raw.foto);
+      }
+      const payload = buildFirestoreFichaPayload(hydrated, { mode: 'portal-update', uid });
+      if (typeof raw.id === 'number' && Number.isFinite(raw.id) && raw.id >= 1) {
+        payload.id = raw.id;
+      }
+      const existingCreatedAt = extractFirestoreTimestamp(raw.createdAt);
+      payload.createdAt = existingCreatedAt ?? serverTimestamp();
+      if (typeof raw.createdByUid === 'string' && raw.createdByUid.length <= 128) {
+        payload.createdByUid = raw.createdByUid;
+      }
+      await setDoc(doc(db, 'fichas', d.id), payload);
+      repairedFichas++;
+    } catch (err) {
+      failed.push({
+        path: `fichas/${d.id}`,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  for (const d of sSnap.docs) {
+    const raw = d.data() as Record<string, unknown>;
+    const issues = inspectServerDocumentForLegacyIssues('servicos', raw);
+    if (issues.length === 0) continue;
+
+    try {
+      const srv = raw as unknown as Servico;
+      if (typeof raw.foto === 'string' && raw.foto.startsWith('data:image/')) {
+        saveLocalPhoto('srv', Number(srv.id), raw.foto);
+      }
+      const payload = buildFirestoreServicoPayload(srv, 'update', uid);
+      if (typeof raw.id === 'number' && Number.isFinite(raw.id) && raw.id >= 1) {
+        payload.id = raw.id;
+      }
+      const existingCreatedAt = extractFirestoreTimestamp(raw.createdAt);
+      payload.createdAt = existingCreatedAt ?? serverTimestamp();
+      await setDoc(doc(db, 'servicos', d.id), payload);
+      repairedServicos++;
+    } catch (err) {
+      failed.push({
+        path: `servicos/${d.id}`,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  return {
+    checkedFichas: fSnap.size,
+    repairedFichas,
+    checkedServicos: sSnap.size,
+    repairedServicos,
+    failed,
   };
 }

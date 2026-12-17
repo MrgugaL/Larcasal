@@ -1403,6 +1403,7 @@ export default function App() {
             activeWorkerUrl={activeWorkerUrl}
             syncStatus={syncStatus}
             userEmail={user.email || ''}
+            userUid={user.uid}
             staffEmails={staffEmails}
             fichasCount={fichas.length}
             servicosCount={servicos.length}

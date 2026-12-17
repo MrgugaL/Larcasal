@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   CheckCircle2,
   Cloud,
   Copy,
@@ -16,14 +18,22 @@ import {
   Trash2,
   Upload,
   UserCheck,
+  Wrench,
   X,
+  XCircle,
 } from 'lucide-react';
+import firestoreRulesRaw from '../../firestore.rules?raw';
 import workerJsRaw from '../../cloudflare/worker.js?raw';
 import schemaSqlRaw from '../../cloudflare/schema.sql?raw';
 import seedSqlRaw from '../../cloudflare/seed.sql?raw';
 import wranglerTomlRaw from '../../cloudflare/wrangler.toml?raw';
-import { OWNER_ADMIN_EMAIL } from '../firebase';
+import { OWNER_ADMIN_EMAIL, firebaseConfig } from '../firebase';
 import type { AppConfig, ContractType, SyncStatus } from '../types';
+import {
+  repairLegacyFirestoreRecords,
+  runFirebaseDiagnostic,
+  type FirebaseDiagnosticReport,
+} from '../utils/firestoreSync';
 import { fmt } from '../utils/petHelpers';
 import { generateStandaloneHtml } from '../utils/standaloneHtml';
 import {
@@ -39,6 +49,7 @@ interface ConfigViewProps {
   activeWorkerUrl: string;
   syncStatus: SyncStatus;
   userEmail: string;
+  userUid?: string;
   staffEmails: string[];
   fichasCount: number;
   servicosCount: number;
@@ -71,6 +82,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   activeWorkerUrl,
   syncStatus,
   userEmail,
+  userUid,
   staffEmails,
   fichasCount,
   servicosCount,
@@ -106,6 +118,14 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   const [rawJsonInput, setRawJsonInput] = useState('');
   const [importingRawJson, setImportingRawJson] = useState(false);
   const [importFeedback, setImportFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [runningDiag, setRunningDiag] = useState(false);
+  const [diagReport, setDiagReport] = useState<FirebaseDiagnosticReport | null>(null);
+  const [repairingDocs, setRepairingDocs] = useState(false);
+  const [repairFeedback, setRepairFeedback] = useState<{
+    kind: 'ok' | 'err';
+    text: string;
+    failed?: Array<{ path: string; error: string }>;
+  } | null>(null);
 
   const backupInputRef = useRef<HTMLInputElement>(null);
   const storage = getLocalStorageUsage();
@@ -354,6 +374,67 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     }
   };
 
+  const handleRunDiagnostic = async () => {
+    setRunningDiag(true);
+    setRepairFeedback(null);
+    try {
+      const report = await runFirebaseDiagnostic(userUid);
+      setDiagReport(report);
+      const hasErrors = report.checks.some((c) => c.status === 'error');
+      onToast(hasErrors ? 'Diagnóstico encontrou pendências no Firebase.' : 'Diagnóstico Firebase concluído!');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Não foi possível executar o diagnóstico.';
+      onToast(msg);
+    } finally {
+      setRunningDiag(false);
+    }
+  };
+
+  const handleRepairLegacyRecords = async () => {
+    setRepairingDocs(true);
+    setRepairFeedback(null);
+    try {
+      const res = await repairLegacyFirestoreRecords(userUid);
+      if (res.failed.length > 0) {
+        setRepairFeedback({
+          kind: 'err',
+          text: `${res.repairedFichas} ficha(s) e ${res.repairedServicos} serviço(s) reparados, mas ${res.failed.length} documento(s) falharam.`,
+          failed: res.failed,
+        });
+        onToast('Reparo concluído com algumas falhas.');
+      } else if (res.repairedFichas === 0 && res.repairedServicos === 0) {
+        setRepairFeedback({
+          kind: 'ok',
+          text: `${res.checkedFichas} ficha(s) e ${res.checkedServicos} serviço(s) verificados — todos já estavam normalizados.`,
+        });
+        onToast('Todos os registros já estão normalizados!');
+      } else {
+        setRepairFeedback({
+          kind: 'ok',
+          text: `Reparo concluído: ${res.repairedFichas} ficha(s) e ${res.repairedServicos} serviço(s) normalizados no servidor.`,
+        });
+        onToast('Registros legados reparados com sucesso!');
+      }
+      const refreshed = await runFirebaseDiagnostic(userUid);
+      setDiagReport(refreshed);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao reparar registros no servidor.';
+      setRepairFeedback({ kind: 'err', text: msg });
+      onToast(msg);
+    } finally {
+      setRepairingDocs(false);
+    }
+  };
+
+  const handleCopyFirestoreRules = async () => {
+    try {
+      await navigator.clipboard.writeText(firestoreRulesRaw);
+      onToast('Regras atualizadas (firestore.rules) copiadas!');
+    } catch {
+      onToast('Não foi possível copiar automaticamente.');
+    }
+  };
+
   const localPct = Math.min(100, Math.round((storage.mb / 5) * 100));
 
   return (
@@ -499,6 +580,155 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
               </a>
             </div>
           </div>
+        </div>
+      </section>
+
+      <section className="boutique-card overflow-hidden">
+        <div className="boutique-cfg-header flex flex-wrap items-center justify-between gap-3 px-6 py-4">
+          <div className="flex items-center gap-3.5">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#E6DFD5] bg-white text-[#D36F44]">
+              <Activity className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="font-display text-2xl font-bold text-[#3D2618]">
+                Diagnóstico &amp; Reparo Firebase
+              </h2>
+              <p className="text-xs text-[#7A6052] tabular-nums">
+                Projeto {firebaseConfig.projectId} · Banco {firebaseConfig.firestoreDatabaseId}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-4 p-6">
+          <div className="flex flex-wrap gap-2.5">
+            <button
+              type="button"
+              disabled={runningDiag}
+              onClick={() => void handleRunDiagnostic()}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#3D2618] px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Activity className="h-4 w-4" />
+              {runningDiag ? 'Diagnosticando...' : 'Executar Diagnóstico'}
+            </button>
+            <button
+              type="button"
+              disabled={repairingDocs}
+              onClick={() => void handleRepairLegacyRecords()}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#D36F44] px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Wrench className="h-4 w-4" />
+              {repairingDocs ? 'Reparando registros...' : 'Reparar Fichas e Serviços'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyFirestoreRules()}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] px-4 py-2 text-xs font-semibold text-[#3D2618] transition-colors hover:border-[#D36F44] whitespace-nowrap shrink-0"
+            >
+              <Copy className="h-4 w-4" />
+              Copiar Regras (firestore.rules)
+            </button>
+          </div>
+
+          <div className="text-xs leading-relaxed text-[#7A6052]">
+            Use o diagnóstico para confirmar se as regras ativas do banco nomeado aceitam atualizações de checkout e pagamentos e verificar se existem fichas antigas sem carimbo <span className="font-mono text-[#3D2618]">createdAt</span> ou com chaves extras.
+          </div>
+
+          {diagReport && (
+            <div className="overflow-hidden rounded-xl border border-[#E6DFD5] bg-[#F8F3ED]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E6DFD5] bg-white px-4 py-2.5 text-xs text-[#7A6052] tabular-nums">
+                <span className="font-semibold text-[#3D2618]">Resultado da verificação</span>
+                <span>
+                  {diagReport.userEmail || 'Sem sessão'} · {diagReport.ranAt}
+                </span>
+              </div>
+              <div className="divide-y divide-[#E6DFD5]">
+                {diagReport.checks.map((item) => (
+                  <div key={item.id} className="flex items-start justify-between gap-4 px-4 py-3 text-xs">
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-[#3D2618]">{item.label}</div>
+                      <div className="mt-0.5 leading-relaxed text-[#7A6052]">{item.detail}</div>
+                    </div>
+                    <div
+                      className={`inline-flex shrink-0 items-center gap-1.5 font-semibold whitespace-nowrap ${
+                        item.status === 'ok'
+                          ? 'text-[#1E7E48]'
+                          : item.status === 'warn'
+                            ? 'text-[#B45309]'
+                            : 'text-[#C0392B]'
+                      }`}
+                    >
+                      {item.status === 'ok' && <CheckCircle2 className="h-4 w-4" />}
+                      {item.status === 'warn' && <AlertTriangle className="h-4 w-4" />}
+                      {item.status === 'error' && <XCircle className="h-4 w-4" />}
+                      <span>
+                        {item.status === 'ok' ? 'OK' : item.status === 'warn' ? 'Atenção' : 'Erro'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {diagReport?.rulesOutOfSyncSuspected && (
+            <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-xs leading-relaxed text-[#991B1B]">
+              <div className="flex items-center gap-1.5 font-bold">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>Regras ativas no Firebase Console parecem desatualizadas</span>
+              </div>
+              <p className="mt-1">
+                No Firebase Console do projeto <strong className="font-mono">{diagReport.projectId}</strong>, entre em{' '}
+                <strong>Firestore → Banco de dados</strong>, confirme o banco{' '}
+                <strong className="font-mono">{diagReport.databaseId}</strong>, abra a aba <strong>Segurança</strong>, clique em{' '}
+                <strong>Copiar Regras (firestore.rules)</strong> acima, cole substituindo todo o conteúdo e clique em <strong>Publicar</strong>.
+              </p>
+            </div>
+          )}
+
+          {diagReport && diagReport.legacyIssues.length > 0 && (
+            <div className="overflow-hidden rounded-xl border border-[#FDE68A] bg-[#FFFBEB] text-xs text-[#92400E]">
+              <div className="border-b border-[#FDE68A] px-4 py-2.5 font-bold tabular-nums">
+                Registros que precisam de normalização ({diagReport.legacyIssues.length})
+              </div>
+              <div className="divide-y divide-[#FDE68A]/70">
+                {diagReport.legacyIssues.slice(0, 12).map((issue) => (
+                  <div key={`${issue.collection}/${issue.docId}`} className="px-4 py-2.5">
+                    <div className="font-semibold text-[#3D2618]">
+                      {issue.name} <span className="font-mono text-[11px] font-normal text-[#7A6052]">· {issue.collection}/{issue.docId}</span>
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[#92400E]">{issue.reasons.join(' · ')}</div>
+                  </div>
+                ))}
+                {diagReport.legacyIssues.length > 12 && (
+                  <div className="px-4 py-2 text-[11px] font-medium tabular-nums">
+                    + {diagReport.legacyIssues.length - 12} outro(s) registro(s). Clique em &ldquo;Reparar Fichas e Serviços&rdquo; acima.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {repairFeedback && (
+            <div
+              className={`rounded-xl border px-4 py-3 text-xs leading-relaxed ${
+                repairFeedback.kind === 'ok'
+                  ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]'
+                  : 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
+              }`}
+            >
+              <div className="font-semibold">{repairFeedback.text}</div>
+              {repairFeedback.failed && repairFeedback.failed.length > 0 && (
+                <ul className="mt-1.5 space-y-1 font-mono text-[11px]">
+                  {repairFeedback.failed.slice(0, 8).map((f) => (
+                    <li key={f.path}>
+                      {f.path}: {f.error}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
         </div>
       </section>
 
