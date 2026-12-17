@@ -68,12 +68,14 @@ import { calcFicha, calcNights, getPaymentsList, getTodayISO, normalizeDateISO, 
 import {
   DEFAULT_TASKS,
   STORAGE_KEYS,
+  diagnoseCloudError,
   hashPasscode,
   loadClientesObsLocal,
   loadConfigLocal,
   loadFichasLocal,
   loadServicosLocal,
   loadTasksLocal,
+  parseFirestoreErrorInfo,
   saveConfigLocal,
   syncServicosIntoFichas,
 } from './utils/storageSync';
@@ -107,6 +109,11 @@ export default function App() {
   const [recentClientFicha, setRecentClientFicha] = useState<{ id: number; petNome: string; ownerNome: string } | null>(null);
   const [modal, setModal] = useState<ModalState>({ kind: 'none' });
   const [toast, setToast] = useState<string | null>(null);
+  const [cloudWriteError, setCloudWriteError] = useState<{
+    title: string;
+    detail: string;
+    isPermission: boolean;
+  } | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 
   const [unlocked, setUnlocked] = useState<boolean>(() => {
@@ -140,6 +147,22 @@ export default function App() {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3500);
   }, []);
+
+  const reportCloudWriteError = useCallback(
+    (prefix: string, err: unknown) => {
+      const parsed = parseFirestoreErrorInfo(err);
+      const friendly = diagnoseCloudError(err);
+      if (parsed?.isPermissionDenied) {
+        setCloudWriteError({
+          title: prefix,
+          detail: friendly,
+          isPermission: true,
+        });
+      }
+      showToast(`${prefix}: ${friendly}`);
+    },
+    [showToast],
+  );
 
   useEffect(() => {
     if (isClientFormRoute) {
@@ -410,11 +433,11 @@ export default function App() {
       } else {
         await saveFichaToFirestore(saved, existingFichaIdsRef.current.has(saved.id), user?.uid);
       }
+      setCloudWriteError(null);
       setModal({ kind: 'ficha-view', fichaId: saved.id });
       showToast('Ficha salva na nuvem!');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha ao salvar ficha.';
-      showToast(`Erro ao salvar: ${msg}`);
+      reportCloudWriteError('Erro ao salvar ficha', err);
     }
   };
 
@@ -436,11 +459,11 @@ export default function App() {
           await deleteServicoFromFirestore(target._serviceId);
         }
       }
+      setCloudWriteError(null);
       setModal({ kind: 'none' });
       showToast('Ficha excluída da nuvem.');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha ao excluir ficha.';
-      showToast(`Erro ao excluir: ${msg}`);
+      reportCloudWriteError('Erro ao excluir ficha', err);
     }
   };
 
@@ -552,10 +575,10 @@ export default function App() {
         reactivate: 'Estadia reativada!',
         pay: 'Pagamento confirmado!',
       };
+      setCloudWriteError(null);
       showToast(msgMap[action]);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha ao atualizar status.';
-      showToast(`Erro ao atualizar: ${msg}`);
+      reportCloudWriteError('Erro ao atualizar ficha', err);
     }
   };
 
@@ -691,11 +714,11 @@ export default function App() {
         );
       }
 
+      setCloudWriteError(null);
       setModal({ kind: 'none' });
       showToast('Serviço salvo na nuvem!');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha ao salvar serviço.';
-      showToast(`Erro ao salvar serviço: ${msg}`);
+      reportCloudWriteError('Erro ao salvar serviço', err);
     }
   };
 
@@ -846,11 +869,11 @@ export default function App() {
       } else {
         await saveFichaToFirestore(novaFicha, false, user?.uid);
       }
+      setCloudWriteError(null);
       showToast('Ficha importada para a nuvem!');
       setActiveTab('db');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha ao importar ficha.';
-      showToast(`Erro ao importar: ${msg}`);
+      reportCloudWriteError('Erro ao importar ficha', err);
     }
   };
 
@@ -1293,6 +1316,37 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-6xl px-3 py-4 sm:px-4 sm:py-6">
+        {cloudWriteError && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm text-[#991B1B] shadow-xs">
+            <div className="min-w-0 flex-1">
+              <div className="font-bold">{cloudWriteError.title}</div>
+              <div className="mt-0.5 text-xs leading-relaxed">{cloudWriteError.detail}</div>
+            </div>
+            <div className="flex items-center gap-2">
+              {cloudWriteError.isPermission && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModal({ kind: 'none' });
+                    setActiveTab('config');
+                    setCloudWriteError(null);
+                  }}
+                  className="min-h-[38px] rounded-xl bg-[#991B1B] px-3.5 py-1.5 text-xs font-semibold text-white hover:opacity-90"
+                >
+                  Abrir Diagnóstico Firebase
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setCloudWriteError(null)}
+                aria-label="Fechar alerta"
+                className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#FECACA] bg-white text-[#991B1B] hover:bg-[#FEE2E2]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
         {recentClientFicha && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#D36F44]/50 bg-[#FFF8F3] px-4 py-3 text-sm text-[#3D2618] shadow-xs">
             <div className="flex items-center gap-2.5">
