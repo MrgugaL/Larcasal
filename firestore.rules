@@ -33,7 +33,7 @@ service cloud.firestore {
     }
 
     function isOwnerAdmin() {
-      return isVerifiedEmail() && request.auth.token.email == 'guga12384@gmail.com';
+      return isVerifiedEmail() && request.auth.token.email.lower() == 'guga12384@gmail.com';
     }
 
     function isStaff() {
@@ -41,12 +41,15 @@ service cloud.firestore {
         isVerifiedEmail()
         && exists(/databases/$(database)/documents/settings/staff)
         && get(/databases/$(database)/documents/settings/staff).data.emails is list
-        && request.auth.token.email in get(/databases/$(database)/documents/settings/staff).data.emails
+        && (
+          request.auth.token.email in get(/databases/$(database)/documents/settings/staff).data.emails
+          || request.auth.token.email.lower() in get(/databases/$(database)/documents/settings/staff).data.emails
+        )
       );
     }
 
     function isSafePhotoUrl(val) {
-      return val is string && val.size() <= 500 && !val.matches('^data:.*');
+      return val is string && val.size() <= 500 && (val.size() == 0 || val.matches('^https://.*'));
     }
 
     function isRecentServerTimestamp(ts) {
@@ -147,12 +150,22 @@ service cloud.firestore {
       && (!('pets' in data) || (
         data.pets is list
         && data.pets.size() <= 10
-        && (data.pets.size() == 0 || (data.pets[0] is map && data.pets[0].petNome is string && data.pets[0].petNome.size() <= 120))
+        && (data.pets.size() == 0 || (
+          data.pets[0] is map
+          && 'petNome' in data.pets[0]
+          && data.pets[0].petNome is string
+          && data.pets[0].petNome.size() <= 120
+        ))
       ))
       && (!('petsAdicionaisData' in data) || (
         data.petsAdicionaisData is list
         && data.petsAdicionaisData.size() <= 10
-        && (data.petsAdicionaisData.size() == 0 || (data.petsAdicionaisData[0] is map && data.petsAdicionaisData[0].nome is string && data.petsAdicionaisData[0].nome.size() <= 120))
+        && (data.petsAdicionaisData.size() == 0 || (
+          data.petsAdicionaisData[0] is map
+          && 'nome' in data.petsAdicionaisData[0]
+          && data.petsAdicionaisData[0].nome is string
+          && data.petsAdicionaisData[0].nome.size() <= 120
+        ))
       ));
     }
 
