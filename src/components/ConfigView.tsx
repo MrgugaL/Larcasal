@@ -686,16 +686,42 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           )}
 
           {diagReport?.rulesOutOfSyncSuspected && (
-            <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-xs leading-relaxed text-[#991B1B]">
+            <div className="space-y-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3.5 text-xs leading-relaxed text-[#991B1B]">
               <div className="flex items-center gap-1.5 font-bold">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
-                <span>Uma etapa crítica de permissão falhou no servidor</span>
+                <span>Regras publicadas no banco estão dessincronizadas com o esquema de Fichas</span>
               </div>
-              <p className="mt-1">
-                Verifique acima qual etapa marcou <strong>Erro</strong>. Se o código retornado for{' '}
-                <strong className="font-mono">permission-denied</strong> mesmo com as regras publicadas no banco{' '}
-                <strong className="font-mono">{diagReport.databaseId}</strong> (projeto <strong className="font-mono">{diagReport.projectId}</strong>), compartilhe o texto exato da etapa que falhou para ajustarmos a regra correspondente.
+              <p>
+                A leitura (<strong className="font-mono">get</strong>) e a gravação em{' '}
+                <strong className="font-mono">tasks</strong> passaram — isso confirma que sua conta Google tem acesso
+                de administrador, mas as regras atualmente publicadas no banco{' '}
+                <strong className="font-mono">{diagReport.databaseId}</strong> ainda não correspondem à versão atual do{' '}
+                <strong className="font-mono">firestore.rules</strong> do sistema.
               </p>
+              <ol className="list-decimal space-y-1 pl-4">
+                <li>Clique em <strong>Copiar Regras (firestore.rules)</strong> abaixo.</li>
+                <li>Abra o link direto das Regras do banco nomeado no Firebase Console.</li>
+                <li>Selecione todo o texto existente (<strong className="font-mono">Ctrl+A</strong>), cole o novo (<strong className="font-mono">Ctrl+V</strong>) e clique em <strong>Publicar</strong>.</li>
+              </ol>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyFirestoreRules()}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#991B1B] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Copiar Regras Atualizadas
+                </button>
+                <a
+                  href={`https://console.firebase.google.com/project/${diagReport.projectId}/firestore/databases/${diagReport.databaseId}/rules`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#FCA5A5] bg-white px-3 py-1.5 text-xs font-semibold text-[#991B1B] hover:bg-[#FEE2E2]"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Abrir Regras do Banco no Firebase Console
+                </a>
+              </div>
             </div>
           )}
 
