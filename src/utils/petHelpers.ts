@@ -418,21 +418,51 @@ export function isStayingOnDate(f: Ficha, date: Date): boolean {
   return d >= start && d <= end;
 }
 
+/**
+ * For Pet Love stays, payouts occur only on Wednesdays after check-out.
+ * Returns the next Wednesday ISO date ('YYYY-MM-DD') strictly following dataSaida (or dataEntrada),
+ * or '' for non-Pet Love bookings or missing dates.
+ */
+export function getPetlovePayoutDateISO(f: Partial<Ficha> | null | undefined): string {
+  if (!f || f.tipoServico !== 'petlove') return '';
+  const refIso = normalizeDateISO(f.dataSaida) || normalizeDateISO(f.dataEntrada);
+  if (!refIso) return '';
+  const d = new Date(`${refIso}T12:00:00`);
+  if (Number.isNaN(d.getTime())) return '';
+  const daysUntilWed = (3 - d.getDay() + 7) % 7 || 7;
+  d.setDate(d.getDate() + daysUntilWed);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function getFichaMonthKey(f: Partial<Ficha> | null | undefined): string {
+  if (!f) return 'Sem Data';
+  const entIso = normalizeDateISO(f.dataEntrada);
+  if (entIso) {
+    const [y, m] = entIso.split('-');
+    if (y && m) return `${m}/${y}`;
+  }
+  const mesAno = String(f.mesAno || '').trim();
+  if (/^\d{2}\/\d{4}$/.test(mesAno)) return mesAno;
+  const brCriacao = String(f.dataCriacao || '').trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (brCriacao) {
+    return `${brCriacao[2]}/${brCriacao[3]}`;
+  }
+  return 'Sem Data';
+}
+
+export function getFichaFinanceMonthKey(f: Partial<Ficha> | null | undefined): string {
+  if (!f) return 'Sem Data';
+  const payoutIso = getPetlovePayoutDateISO(f);
+  if (payoutIso) {
+    const [y, m] = payoutIso.split('-');
+    if (y && m) return `${m}/${y}`;
+  }
+  return getFichaMonthKey(f);
+}
+
 export function isFichaInMonth(f: Ficha, mesAno: string): boolean {
   if (!mesAno) return true;
-  if (f.mesAno === mesAno) return true;
-  const ent = normalizeDateISO(f.dataEntrada);
-  if (!ent) return false;
-  const sai = normalizeDateISO(f.dataSaida) || ent;
-  const start = new Date(`${ent}T12:00:00`);
-  const nights = Math.max(1, calcNights(ent, sai));
-  const cur = new Date(start);
-  for (let i = 0; i < nights && i < 365; i++) {
-    if (i > 0) cur.setDate(cur.getDate() + 1);
-    const k = `${String(cur.getMonth() + 1).padStart(2, '0')}/${cur.getFullYear()}`;
-    if (k === mesAno) return true;
-  }
-  return false;
+  return getFichaFinanceMonthKey(f) === mesAno;
 }
 
 export function isStayingNow(f: Ficha): boolean {
@@ -482,6 +512,7 @@ export function clientGroupingKey(f: Ficha): string {
 export interface MonthlyBucket {
   mesAno: string;
   liquido: number;
+  recebido: number;
   pendente: number;
   bruto: number;
   comissao: number;
@@ -500,6 +531,7 @@ function emptyBucket(mesAno: string): MonthlyBucket {
   return {
     mesAno,
     liquido: 0,
+    recebido: 0,
     pendente: 0,
     bruto: 0,
     comissao: 0,
@@ -516,8 +548,9 @@ function emptyBucket(mesAno: string): MonthlyBucket {
 }
 
 /**
- * Distributes net revenue accurately across nights (check-in up to night before check-out)
- * excluding cancelled stays, using split payment summaries, and tracking Particular vs Pet Love.
+ * Aggregates full stay totals (gross, commission, net, received, pending) by financial month
+ * (entry month for Particular; Wednesday payout month for Pet Love),
+ * excluding cancelled stays so monthly cards, chart columns, and detail panels always match.
  */
 export function buildMonthlyStats(fichas: Ficha[]): MonthlyBucket[] {
   const map: Record<string, MonthlyBucket> = {};
@@ -527,67 +560,28 @@ export function buildMonthlyStats(fichas: Ficha[]): MonthlyBucket[] {
     const c = calcFicha(f);
     const paySummary = summarizePayments(c.liquido, f);
     const pendingVal = paySummary.saldoRestante;
+    const receivedVal = paySummary.valorPago;
     const petsInFicha = Math.max(1, getPetsCount(f));
     const isPL = c.isPL;
 
-    const entIso = normalizeDateISO(f.dataEntrada);
-    if (!entIso) {
-      const key = f.mesAno || 'Sem Data';
-      const b = (map[key] ||= emptyBucket(key));
-      b.liquido += c.liquido;
-      b.pendente += pendingVal;
-      b.bruto += c.bruto;
-      b.comissao += c.comissao;
-      b.guests += petsInFicha;
-      b.staysCount += 1;
-      if (pendingVal > 0.01) b.pendingCount += 1;
-      if (isPL) {
-        b.petloveLiquido += c.liquido;
-        b.petlovePendente += pendingVal;
-        b.petloveCount += 1;
-      } else {
-        b.particularLiquido += c.liquido;
-        b.particularPendente += pendingVal;
-        b.particularCount += 1;
-      }
-      continue;
-    }
-
-    const saiIso = normalizeDateISO(f.dataSaida) || entIso;
-    const start = new Date(`${entIso}T12:00:00`);
-    const end = new Date(`${saiIso}T12:00:00`);
-    const nights = Math.max(1, calcNights(entIso, saiIso));
-
-    const entryMonth = `${String(start.getMonth() + 1).padStart(2, '0')}/${start.getFullYear()}`;
-    const entryB = (map[entryMonth] ||= emptyBucket(entryMonth));
-    entryB.guests += petsInFicha;
-    entryB.staysCount += 1;
-    if (pendingVal > 0.01) entryB.pendingCount += 1;
-    if (isPL) entryB.petloveCount += 1;
-    else entryB.particularCount += 1;
-
-    const perNightLiq = c.liquido / nights;
-    const perNightBruto = c.bruto / nights;
-    const perNightComissao = c.comissao / nights;
-    const perNightPend = pendingVal / nights;
-
-    const cur = new Date(start);
-    for (let i = 0; i < nights && i < 365; i++) {
-      if (i > 0) cur.setDate(cur.getDate() + 1);
-      if (cur > end && i > 0) break;
-      const k = `${String(cur.getMonth() + 1).padStart(2, '0')}/${cur.getFullYear()}`;
-      const b = (map[k] ||= emptyBucket(k));
-      b.liquido += perNightLiq;
-      b.bruto += perNightBruto;
-      b.comissao += perNightComissao;
-      b.pendente += perNightPend;
-      if (isPL) {
-        b.petloveLiquido += perNightLiq;
-        b.petlovePendente += perNightPend;
-      } else {
-        b.particularLiquido += perNightLiq;
-        b.particularPendente += perNightPend;
-      }
+    const key = getFichaFinanceMonthKey(f);
+    const b = (map[key] ||= emptyBucket(key));
+    b.liquido += c.liquido;
+    b.recebido += receivedVal;
+    b.pendente += pendingVal;
+    b.bruto += c.bruto;
+    b.comissao += c.comissao;
+    b.guests += petsInFicha;
+    b.staysCount += 1;
+    if (pendingVal > 0.01) b.pendingCount += 1;
+    if (isPL) {
+      b.petloveLiquido += c.liquido;
+      b.petlovePendente += pendingVal;
+      b.petloveCount += 1;
+    } else {
+      b.particularLiquido += c.liquido;
+      b.particularPendente += pendingVal;
+      b.particularCount += 1;
     }
   }
 

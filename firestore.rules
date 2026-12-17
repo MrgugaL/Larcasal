@@ -49,6 +49,12 @@ service cloud.firestore {
       return val is string && val.size() <= 500 && !val.matches('^data:.*');
     }
 
+    function isRecentServerTimestamp(ts) {
+      return ts is timestamp
+        && ts >= request.time - duration.value(5, 'm')
+        && ts <= request.time + duration.value(5, 'm');
+    }
+
     function isValidPaymentsList(list) {
       return list is list
         && list.size() <= 20
@@ -269,8 +275,8 @@ service cloud.firestore {
       allow list: if isStaff();
       allow create: if isValidId(fichaId)
         && isValidFicha(incoming())
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
+        && isRecentServerTimestamp(incoming().createdAt)
+        && isRecentServerTimestamp(incoming().updatedAt)
         && (
           (isVerifiedEmail()
             && (!('createdByUid' in incoming()) || incoming().createdByUid == request.auth.uid)
@@ -290,9 +296,9 @@ service cloud.firestore {
           )
         )
         && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
-          ? incoming().createdAt == request.time
+          ? isRecentServerTimestamp(incoming().createdAt)
           : incoming().createdAt == existing().createdAt)
-        && incoming().updatedAt == request.time
+        && isRecentServerTimestamp(incoming().updatedAt)
         && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid);
       allow delete: if isValidId(fichaId) && isStaff();
     }
@@ -303,8 +309,8 @@ service cloud.firestore {
       allow create: if isVerifiedEmail()
         && isValidId(servicoId)
         && isValidServico(incoming())
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
+        && isRecentServerTimestamp(incoming().createdAt)
+        && isRecentServerTimestamp(incoming().updatedAt)
         && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid)
         && isStaff();
       allow update: if isVerifiedEmail()
@@ -318,9 +324,9 @@ service cloud.firestore {
           )
         )
         && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
-          ? incoming().createdAt == request.time
+          ? isRecentServerTimestamp(incoming().createdAt)
           : incoming().createdAt == existing().createdAt)
-        && incoming().updatedAt == request.time
+        && isRecentServerTimestamp(incoming().updatedAt)
         && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid);
       allow delete: if isValidId(servicoId) && isStaff();
     }
@@ -331,8 +337,8 @@ service cloud.firestore {
       allow create: if isVerifiedEmail()
         && isValidId(clientDocId)
         && isValidClientObs(incoming())
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
+        && isRecentServerTimestamp(incoming().createdAt)
+        && isRecentServerTimestamp(incoming().updatedAt)
         && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid)
         && isStaff();
       allow update: if isVerifiedEmail()
@@ -340,9 +346,9 @@ service cloud.firestore {
         && isValidClientObs(incoming())
         && (!('clientKey' in existing()) || incoming().clientKey == existing().clientKey || isOwnerAdmin())
         && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
-          ? incoming().createdAt == request.time
+          ? isRecentServerTimestamp(incoming().createdAt)
           : incoming().createdAt == existing().createdAt)
-        && incoming().updatedAt == request.time
+        && isRecentServerTimestamp(incoming().updatedAt)
         && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid)
         && isStaff();
       allow delete: if isValidId(clientDocId) && isStaff();
@@ -354,8 +360,8 @@ service cloud.firestore {
       allow create: if isVerifiedEmail()
         && isValidId(taskId)
         && isValidTask(incoming())
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
+        && isRecentServerTimestamp(incoming().createdAt)
+        && isRecentServerTimestamp(incoming().updatedAt)
         && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid)
         && isStaff();
       allow update: if isVerifiedEmail()
@@ -369,9 +375,9 @@ service cloud.firestore {
           )
         )
         && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
-          ? incoming().createdAt == request.time
+          ? isRecentServerTimestamp(incoming().createdAt)
           : incoming().createdAt == existing().createdAt)
-        && incoming().updatedAt == request.time
+        && isRecentServerTimestamp(incoming().updatedAt)
         && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid);
       allow delete: if isValidId(taskId) && isStaff();
     }
@@ -380,16 +386,16 @@ service cloud.firestore {
       allow get: if isStaff();
       allow create: if isVerifiedEmail()
         && isValidAppSettings(incoming())
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
+        && isRecentServerTimestamp(incoming().createdAt)
+        && isRecentServerTimestamp(incoming().updatedAt)
         && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid)
         && isStaff();
       allow update: if isVerifiedEmail()
         && isValidAppSettings(incoming())
         && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
-          ? incoming().createdAt == request.time
+          ? isRecentServerTimestamp(incoming().createdAt)
           : incoming().createdAt == existing().createdAt)
-        && incoming().updatedAt == request.time
+        && isRecentServerTimestamp(incoming().updatedAt)
         && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid)
         && isStaff();
     }
@@ -398,15 +404,15 @@ service cloud.firestore {
       allow get: if isStaff();
       allow create: if isOwnerAdmin()
         && isValidStaffSettings(incoming())
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
+        && isRecentServerTimestamp(incoming().createdAt)
+        && isRecentServerTimestamp(incoming().updatedAt)
         && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid);
       allow update: if isOwnerAdmin()
         && isValidStaffSettings(incoming())
         && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
-          ? incoming().createdAt == request.time
+          ? isRecentServerTimestamp(incoming().createdAt)
           : incoming().createdAt == existing().createdAt)
-        && incoming().updatedAt == request.time
+        && isRecentServerTimestamp(incoming().updatedAt)
         && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid);
       allow delete: if isOwnerAdmin();
     }

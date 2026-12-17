@@ -19,6 +19,9 @@ import {
   fmtDateBR,
   getAllPetNames,
   getFichaCategory,
+  getFichaFinanceMonthKey,
+  getFichaMonthKey,
+  getPetlovePayoutDateISO,
   getPetsDisplayName,
   getPetsList,
   getServiceMeta,
@@ -56,7 +59,12 @@ export const FichasView: React.FC<FichasViewProps> = ({
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
   const meses = useMemo(() => {
-    return Array.from(new Set(fichas.map((f) => f.mesAno || '').filter(Boolean))).sort((a, b) => {
+    const keys = new Set<string>();
+    for (const f of fichas) {
+      const k = getFichaFinanceMonthKey(f);
+      if (k !== 'Sem Data') keys.add(k);
+    }
+    return Array.from(keys).sort((a, b) => {
       const [ma, ya] = a.split('/');
       const [mb, yb] = b.split('/');
       return new Date(`${ya}-${ma}-01`).getTime() - new Date(`${yb}-${mb}-01`).getTime();
@@ -203,6 +211,9 @@ export const FichasView: React.FC<FichasViewProps> = ({
     const isCancelled = f.status === 'cancelled';
     const isCompleted = f.status === 'completed';
     const isHospedado = f.status === 'hospedado';
+    const payoutIso = c.isPL ? getPetlovePayoutDateISO(f) : '';
+    const entryMonth = getFichaMonthKey(f);
+    const financeMonth = getFichaFinanceMonthKey(f);
 
     return (
       <div
@@ -278,6 +289,13 @@ export const FichasView: React.FC<FichasViewProps> = ({
                 {c.isPL ? 'Pet Love' : 'Particular'}
               </strong>
             </div>
+
+            {!isCancelled && c.isPL && payoutIso && (
+              <div className="mt-0.5 text-[11px] font-medium text-[#D36F44] tabular-nums">
+                Repasse Pet Love (quarta): {fmtDateBR(payoutIso)}
+                {financeMonth !== entryMonth ? ` · entra em ${financeMonth}` : ''}
+              </div>
+            )}
 
             {!isCancelled && (
               <div className="mt-1 text-[11px] font-medium tabular-nums">

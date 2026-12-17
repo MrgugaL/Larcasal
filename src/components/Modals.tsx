@@ -42,7 +42,9 @@ import {
   fmt,
   fmtDateBR,
   getFichaCategory,
+  getFichaFinanceMonthKey,
   getPaymentsList,
+  getPetlovePayoutDateISO,
   getPetsDisplayName,
   getPetsList,
   getServiceMeta,
@@ -336,6 +338,8 @@ const FichaViewContent: React.FC<{
   const primaryPet = pets[0];
   const cat = getFichaCategory(ficha);
   const meta = getServiceMeta(cat);
+  const petlovePayoutIso = c.isPL ? getPetlovePayoutDateISO(ficha) : '';
+  const financeMonth = getFichaFinanceMonthKey(ficha);
 
   const viewTabs: Array<{ id: FichaModalTab; label: string }> = [
     { id: 'pets', label: pets.length > 1 ? `Pets (${pets.length})` : 'Pet' },
@@ -621,6 +625,12 @@ const FichaViewContent: React.FC<{
                 <FieldItem label="Entrada" value={`${fmtDateBR(ficha.dataEntrada)} ${ficha.horaEntrada || ''}`.trim()} />
                 <FieldItem label="Saída" value={`${fmtDateBR(ficha.dataSaida)} ${ficha.horaSaida || ''}`.trim()} />
                 <FieldItem label="Contratação" value={c.isPL ? 'Pet Love' : 'Particular'} />
+                {c.isPL && petlovePayoutIso && (
+                  <FieldItem
+                    label="Repasse Pet Love (Quarta-feira)"
+                    value={`${fmtDateBR(petlovePayoutIso)} (Financeiro: ${financeMonth})`}
+                  />
+                )}
                 <FieldItem label="Dormitório / Cama" value={ficha.petCama} />
                 <FieldItem label="Lembrete WhatsApp" value={ficha.agendarLembrete ? 'Agendado para a véspera' : 'Não'} />
                 {ficha.obsHosp && <FieldItem label="Observações da Estadia" value={ficha.obsHosp} full />}
@@ -1885,6 +1895,12 @@ const FichaEditContent: React.FC<{
                     Líquido a Ganhar: <strong className="text-sm text-[#D36F44]">{fmt(calc.liquido)}</strong>
                   </span>
                 </div>
+                {draft.tipoServico === 'petlove' && getPetlovePayoutDateISO(draft) && (
+                  <div className="mt-1.5 border-t border-dashed border-[#D36F44]/30 pt-1.5 text-[11px] font-medium text-[#D36F44]">
+                    Repasse Pet Love previsto (quarta-feira): {fmtDateBR(getPetlovePayoutDateISO(draft))} · entra no mês{' '}
+                    <strong>{getFichaFinanceMonthKey(draft)}</strong>
+                  </div>
+                )}
               </div>
 
               <SplitPaymentsEditor

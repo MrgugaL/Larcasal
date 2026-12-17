@@ -631,13 +631,13 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           </div>
 
           <div className="text-xs leading-relaxed text-[#7A6052]">
-            Use o diagnóstico para confirmar se as regras ativas do banco nomeado aceitam atualizações de checkout e pagamentos e verificar se existem fichas antigas sem carimbo <span className="font-mono text-[#3D2618]">createdAt</span> ou com chaves extras.
+            A sonda executa etapas separadas (<span className="font-mono text-[#3D2618]">create</span>, <span className="font-mono text-[#3D2618]">get</span>, <span className="font-mono text-[#3D2618]">updateDoc</span> e <span className="font-mono text-[#3D2618]">setDoc</span>) para confirmar exatamente onde o servidor respondeu e validar atualizações de checkout e pagamentos.
           </div>
 
           {diagReport && (
             <div className="overflow-hidden rounded-xl border border-[#E6DFD5] bg-[#F8F3ED]">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E6DFD5] bg-white px-4 py-2.5 text-xs text-[#7A6052] tabular-nums">
-                <span className="font-semibold text-[#3D2618]">Resultado da verificação</span>
+                <span className="font-semibold text-[#3D2618]">Resultado da verificação por etapa</span>
                 <span>
                   {diagReport.userEmail || 'Sem sessão'} · {diagReport.ranAt}
                 </span>
@@ -647,7 +647,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                   <div key={item.id} className="flex items-start justify-between gap-4 px-4 py-3 text-xs">
                     <div className="min-w-0 flex-1">
                       <div className="font-semibold text-[#3D2618]">{item.label}</div>
-                      <div className="mt-0.5 leading-relaxed text-[#7A6052]">{item.detail}</div>
+                      <div className="mt-0.5 break-words leading-relaxed text-[#7A6052]">{item.detail}</div>
                     </div>
                     <div
                       className={`inline-flex shrink-0 items-center gap-1.5 font-semibold whitespace-nowrap ${
@@ -671,17 +671,30 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
             </div>
           )}
 
+          {diagReport && !diagReport.rulesOutOfSyncSuspected && diagReport.checks.some((c) => c.id === 'probe-update-doc' && c.status === 'ok') && (
+            <div className="rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-4 py-3 text-xs leading-relaxed text-[#065F46]">
+              <div className="flex items-center gap-1.5 font-bold">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>Atualização direcionada de Checkout e edição validada com sucesso</span>
+              </div>
+              <p className="mt-1">
+                As etapas de leitura, criação e atualização via <strong className="font-mono">updateDoc</strong> passaram no banco{' '}
+                <strong className="font-mono">{diagReport.databaseId}</strong>. Se ainda houver fichas antigas pendentes na auditoria, clique em{' '}
+                <strong>Reparar Fichas e Serviços</strong> acima.
+              </p>
+            </div>
+          )}
+
           {diagReport?.rulesOutOfSyncSuspected && (
             <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-xs leading-relaxed text-[#991B1B]">
               <div className="flex items-center gap-1.5 font-bold">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
-                <span>Regras ativas no Firebase Console parecem desatualizadas</span>
+                <span>Uma etapa crítica de permissão falhou no servidor</span>
               </div>
               <p className="mt-1">
-                No Firebase Console do projeto <strong className="font-mono">{diagReport.projectId}</strong>, entre em{' '}
-                <strong>Firestore → Banco de dados</strong>, confirme o banco{' '}
-                <strong className="font-mono">{diagReport.databaseId}</strong>, abra a aba <strong>Segurança</strong>, clique em{' '}
-                <strong>Copiar Regras (firestore.rules)</strong> acima, cole substituindo todo o conteúdo e clique em <strong>Publicar</strong>.
+                Verifique acima qual etapa marcou <strong>Erro</strong>. Se o código retornado for{' '}
+                <strong className="font-mono">permission-denied</strong> mesmo com as regras publicadas no banco{' '}
+                <strong className="font-mono">{diagReport.databaseId}</strong> (projeto <strong className="font-mono">{diagReport.projectId}</strong>), compartilhe o texto exato da etapa que falhou para ajustarmos a regra correspondente.
               </p>
             </div>
           )}

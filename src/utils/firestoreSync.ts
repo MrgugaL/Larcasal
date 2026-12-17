@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocFromServer,
@@ -12,6 +13,7 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
   where,
   writeBatch,
   type CollectionReference,
@@ -415,9 +417,15 @@ export async function saveFichaToFirestore(ficha: Ficha, existsInCloud: boolean,
       if (localSchemaErrors.length > 0) {
         throw new Error(`Validação prévia da ficha falhou: ${localSchemaErrors.join('; ')}`);
       }
+      const serverIssues = inspectServerDocumentForLegacyIssues('fichas', existingData);
+      const extraLegacyKeys = Object.keys(existingData).filter((k) => !FICHA_ALLOWED_KEYS.has(k));
+      const canUseTargetedUpdate = Boolean(existingCreatedAt);
       debugMeta = {
         docId,
         existedOnServer: true,
+        writeMethod: canUseTargetedUpdate ? 'updateDoc' : 'setDoc',
+        serverIssues,
+        extraLegacyKeys,
         existingId: existingData.id,
         incomingId: payload.id,
         hasExistingCreatedAt: Boolean(existingCreatedAt),
@@ -425,7 +433,20 @@ export async function saveFichaToFirestore(ficha: Ficha, existsInCloud: boolean,
         hasExistingCreatedByUid: typeof existingData.createdByUid === 'string',
         payloadKeysCount: Object.keys(payload).length,
       };
-      await setDoc(ref, payload);
+      if (canUseTargetedUpdate) {
+        const updateFields: Record<string, unknown> = { ...payload };
+        delete updateFields.createdAt;
+        delete updateFields.createdByUid;
+        if ('pagamentos' in existingData && !('pagamentos' in payload)) {
+          updateFields.pagamentos = deleteField();
+        }
+        for (const extraKey of extraLegacyKeys) {
+          updateFields[extraKey] = deleteField();
+        }
+        await updateDoc(ref, updateFields);
+      } else {
+        await setDoc(ref, payload);
+      }
     } else {
       opType = OperationType.CREATE;
       const payload = buildFirestoreFichaPayload(ficha, { mode: 'portal-create', uid });
@@ -433,7 +454,7 @@ export async function saveFichaToFirestore(ficha: Ficha, existsInCloud: boolean,
       if (localSchemaErrors.length > 0) {
         throw new Error(`Validação prévia da ficha falhou: ${localSchemaErrors.join('; ')}`);
       }
-      debugMeta = { docId, existedOnServer: false, incomingId: payload.id };
+      debugMeta = { docId, existedOnServer: false, writeMethod: 'setDoc', incomingId: payload.id };
       await setDoc(ref, payload);
     }
   } catch (err) {
@@ -473,7 +494,20 @@ export async function saveServicoToFirestore(srv: Servico, existsInCloud: boolea
       if (localErrors.length > 0) {
         throw new Error(`Validação prévia do serviço falhou: ${localErrors.join('; ')}`);
       }
-      await setDoc(ref, payload);
+      const extraLegacyKeys = Object.keys(existingData).filter((k) => !SERVICO_ALLOWED_KEYS.has(k));
+      if (existingCreatedAt) {
+        const updateFields: Record<string, unknown> = { ...payload };
+        delete updateFields.createdAt;
+        if ('pagamentos' in existingData && !('pagamentos' in payload)) {
+          updateFields.pagamentos = deleteField();
+        }
+        for (const extraKey of extraLegacyKeys) {
+          updateFields[extraKey] = deleteField();
+        }
+        await updateDoc(ref, updateFields);
+      } else {
+        await setDoc(ref, payload);
+      }
     } else {
       opType = OperationType.CREATE;
       const payload = buildFirestoreServicoPayload(srv, 'create', uid);
@@ -1344,11 +1378,33 @@ export interface FirebaseDiagnosticReport {
   rulesOutOfSyncSuspected: boolean;
 }
 
+function formatFirebaseErrDetail(err: unknown): string {
+  const code =
+    err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  return code && !msg.includes(code) ? `[${code}] ${msg}` : msg;
+}
+
 export async function runFirebaseDiagnostic(uid?: string): Promise<FirebaseDiagnosticReport> {
   const currentUser = auth.currentUser;
   const userEmail = currentUser?.email || '';
   const emailVerified = Boolean(currentUser?.emailVerified);
-  const resolvedUid = uid || currentUser?.uid || '';
+  const resolvedUid = currentUser?.uid || uid || '';
+  let tokenEmail = userEmail;
+  let tokenEmailVerified = emailVerified;
+  if (currentUser) {
+    try {
+      const tokenRes = await currentUser.getIdTokenResult();
+      if (typeof tokenRes.claims.email === 'string') tokenEmail = tokenRes.claims.email;
+      if (typeof tokenRes.claims.email_verified === 'boolean') {
+        tokenEmailVerified = tokenRes.claims.email_verified;
+      }
+    } catch {
+      // Keep local auth fields if token refresh fails
+    }
+  }
   const checks: DiagnosticCheckItem[] = [];
   const legacyIssues: FirebaseDiagnosticReport['legacyIssues'] = [];
   let rulesOutOfSyncSuspected = false;
@@ -1357,16 +1413,16 @@ export async function runFirebaseDiagnostic(uid?: string): Promise<FirebaseDiagn
   if (!currentUser || !emailVerified || !userEmail) {
     checks.push({
       id: 'auth',
-      label: 'Autenticação Google verificada',
+      label: 'Etapa 1 · Autenticação Google verificada',
       status: 'error',
       detail: 'Sessão ausente ou e-mail não verificado pelo Google.',
     });
   } else {
     checks.push({
       id: 'auth',
-      label: 'Autenticação Google verificada',
-      status: 'ok',
-      detail: `${userEmail} · UID ${resolvedUid.slice(0, 10)}...`,
+      label: 'Etapa 1 · Autenticação Google verificada',
+      status: tokenEmailVerified ? 'ok' : 'warn',
+      detail: `${tokenEmail} · token verificado=${String(tokenEmailVerified)} · UID ${resolvedUid.slice(0, 10)}...`,
     });
   }
 
@@ -1375,19 +1431,18 @@ export async function runFirebaseDiagnostic(uid?: string): Promise<FirebaseDiagn
     await getDocFromServer(doc(db, 'test', 'connection'));
     checks.push({
       id: 'connection',
-      label: 'Leitura no banco nomeado',
+      label: 'Etapa 2 · Leitura no banco nomeado',
       status: 'ok',
       detail: `Banco ${firebaseConfig.firestoreDatabaseId} respondeu no servidor.`,
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const isPerm = msg.toLowerCase().includes('permission');
-    if (isPerm) rulesOutOfSyncSuspected = true;
+    const detail = formatFirebaseErrDetail(err);
+    if (detail.toLowerCase().includes('permission')) rulesOutOfSyncSuspected = true;
     checks.push({
       id: 'connection',
-      label: 'Leitura no banco nomeado',
+      label: 'Etapa 2 · Leitura no banco nomeado',
       status: 'error',
-      detail: msg,
+      detail,
     });
   }
 
@@ -1429,7 +1484,7 @@ export async function runFirebaseDiagnostic(uid?: string): Promise<FirebaseDiagn
 
     checks.push({
       id: 'audit',
-      label: 'Auditoria de esquema no servidor',
+      label: 'Etapa 3 · Auditoria de esquema no servidor',
       status: legacyIssues.length > 0 ? 'warn' : 'ok',
       detail:
         legacyIssues.length > 0
@@ -1439,91 +1494,269 @@ export async function runFirebaseDiagnostic(uid?: string): Promise<FirebaseDiagn
   } catch (err) {
     checks.push({
       id: 'audit',
-      label: 'Auditoria de esquema no servidor',
+      label: 'Etapa 3 · Auditoria de esquema no servidor',
       status: 'error',
-      detail: err instanceof Error ? err.message : String(err),
+      detail: formatFirebaseErrDetail(err),
     });
   }
 
-  // 4. Safe round-trip write/update probe on temporary ficha document
-  const probeId = 999999999999;
+  // 4-7. Granular per-step write probes on temporary document
+  const probeId = 999999999998;
   const probeRef = doc(db, 'fichas', String(probeId));
+  const oldProbeRef = doc(db, 'fichas', '999999999999');
+
+  const baseProbeFicha: Ficha = {
+    id: probeId,
+    num: 'TST',
+    dataCriacao: new Date().toLocaleDateString('pt-BR'),
+    mesAno: '12/2026',
+    source: 'portal',
+    _importada: false,
+    categoriaServico: 'hospedagem',
+    tipoServico: 'particular',
+    comissaoPetlove: 0,
+    petNome: 'Sonda Diagnostico',
+    ownerNome: 'Teste Sistema',
+    ownerTel: '0000000000',
+    dataEntrada: '2026-12-17',
+    dataSaida: '2026-12-18',
+    numDias: 1,
+    valorDiaria: 65,
+    extraDiaria: 0,
+    total: 65,
+    obsHosp: '',
+    foto: '',
+    itensTrouxe: [],
+    agendarLembrete: false,
+    pagamentoRealizado: false,
+    pagamentoAdiantado: false,
+    valorPago: 0,
+    dataPagamento: '',
+    formaPagamento: '',
+    pagamentos: [{ id: 'pg-probe', valor: 10, forma: 'Pix', data: '2026-12-17', pagador: 'Teste' }],
+    status: 'active',
+  };
+
+  let createdOk = false;
+  let createdAtTs: Timestamp | null = null;
+
   try {
-    const baseProbeFicha: Ficha = {
-      id: probeId,
-      num: 'TST',
-      dataCriacao: new Date().toLocaleDateString('pt-BR'),
-      mesAno: '12/2026',
-      source: 'portal',
-      _importada: false,
-      categoriaServico: 'hospedagem',
-      tipoServico: 'particular',
-      comissaoPetlove: 0,
-      petNome: 'Sonda Diagnostico',
-      ownerNome: 'Teste Sistema',
-      ownerTel: '0000000000',
-      dataEntrada: '2026-12-17',
-      dataSaida: '2026-12-18',
-      numDias: 1,
-      valorDiaria: 65,
-      extraDiaria: 0,
-      total: 65,
-      obsHosp: '',
-      foto: '',
-      itensTrouxe: [],
-      agendarLembrete: false,
-      pagamentoRealizado: false,
-      pagamentoAdiantado: false,
-      valorPago: 0,
-      dataPagamento: '',
-      formaPagamento: '',
-      pagamentos: [{ id: 'pg-probe', valor: 10, forma: 'Pix', data: '2026-12-17', pagador: 'Teste' }],
-      status: 'active',
-    };
-
-    const createPayload = buildFirestoreFichaPayload(baseProbeFicha, {
-      mode: 'portal-create',
-      uid: resolvedUid || undefined,
-    });
-    await setDoc(probeRef, createPayload);
-
-    const serverSnap = await getDocFromServer(probeRef);
-    const createdAtTs = serverSnap.exists()
-      ? extractFirestoreTimestamp((serverSnap.data() as Record<string, unknown>).createdAt)
-      : null;
-
-    const updatePayload = buildFirestoreFichaPayload(
-      { ...baseProbeFicha, status: 'completed', dataCheckout: new Date().toLocaleDateString('pt-BR') },
-      { mode: 'portal-update', uid: resolvedUid || undefined },
-    );
-    updatePayload.createdAt = createdAtTs ?? serverTimestamp();
-    if (resolvedUid) updatePayload.createdByUid = resolvedUid;
-    await setDoc(probeRef, updatePayload);
-
-    checks.push({
-      id: 'write-probe',
-      label: 'Teste real de criação + atualização (Checkout)',
-      status: 'ok',
-      detail: 'Gravação e atualização com pagamentos e checkout aceitas pelas regras ativas no servidor.',
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.toLowerCase().includes('permission')) {
-      rulesOutOfSyncSuspected = true;
+    // Clean any leftover probe documents before starting so Sonda A always tests a pure CREATE
+    for (const staleRef of [probeRef, oldProbeRef]) {
+      try {
+        const staleSnap = await getDocFromServer(staleRef);
+        if (staleSnap.exists()) await deleteDoc(staleRef);
+      } catch {
+        // Ignore stale cleanup check
+      }
     }
-    checks.push({
-      id: 'write-probe',
-      label: 'Teste real de criação + atualização (Checkout)',
-      status: 'error',
-      detail: msg.toLowerCase().includes('permission')
-        ? 'Regras ativas no banco nomeado rejeitaram a sonda de atualização/pagamentos. Copie e publique o firestore.rules no Firebase Console.'
-        : msg,
-    });
-  } finally {
+
+    // Etapa 4: Sonda A (Create)
     try {
-      await deleteDoc(probeRef);
-    } catch {
-      // Ignore cleanup errors on probe doc
+      const createPayload = buildFirestoreFichaPayload(baseProbeFicha, {
+        mode: 'portal-create',
+        uid: resolvedUid || undefined,
+      });
+      const localErrors = validateFichaPayloadForRules(createPayload);
+      if (localErrors.length > 0) {
+        throw new Error(`Validação local falhou: ${localErrors.join('; ')}`);
+      }
+      await setDoc(probeRef, createPayload);
+      createdOk = true;
+      checks.push({
+        id: 'probe-create',
+        label: 'Etapa 4 · Sonda A: Criar ficha (create)',
+        status: 'ok',
+        detail: `Documento fichas/${probeId} criado com sucesso.`,
+      });
+    } catch (err) {
+      const detail = formatFirebaseErrDetail(err);
+      if (detail.toLowerCase().includes('permission')) rulesOutOfSyncSuspected = true;
+      checks.push({
+        id: 'probe-create',
+        label: 'Etapa 4 · Sonda A: Criar ficha (create)',
+        status: 'error',
+        detail: `${detail} (token: ${tokenEmail || 'sem-email'}, verificado=${String(tokenEmailVerified)})`,
+      });
+
+      // Pinpoint isolation sub-probes when Sonda A fails
+      const isoResults: string[] = [];
+
+      // A1: single-doc get on fichas/999999999998 (tests isValidId + isStaff)
+      try {
+        await getDocFromServer(probeRef);
+        isoResults.push('get(ficha): OK');
+      } catch (subErr) {
+        isoResults.push(`get(ficha): ${formatFirebaseErrDetail(subErr)}`);
+      }
+
+      // A2: minimal create on tasks/999999999998 (tests serverTimestamp + isStaff without ficha schema)
+      const taskProbeRef = doc(db, 'tasks', String(probeId));
+      try {
+        await setDoc(taskProbeRef, {
+          id: probeId,
+          priority: 'baixa',
+          texto: 'Sonda diagnostico',
+          feito: false,
+          ...(resolvedUid ? { updatedByUid: resolvedUid } : {}),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        isoResults.push('create(task): OK');
+        try {
+          await deleteDoc(taskProbeRef);
+        } catch {
+          // Ignore cleanup error
+        }
+      } catch (subErr) {
+        isoResults.push(`create(task): ${formatFirebaseErrDetail(subErr)}`);
+      }
+
+      // A3: create fichas/999999999998 WITHOUT pagamentos or extra optional fields
+      const isoFichaId = 999999999997;
+      const isoFichaRef = doc(db, 'fichas', String(isoFichaId));
+      try {
+        const noPayPayload = buildFirestoreFichaPayload(
+          { ...baseProbeFicha, id: isoFichaId, pagamentos: [] },
+          { mode: 'portal-create', uid: resolvedUid || undefined },
+        );
+        await setDoc(isoFichaRef, noPayPayload);
+        isoResults.push('create(ficha sem pagamentos): OK');
+        try {
+          await deleteDoc(isoFichaRef);
+        } catch {
+          // Ignore cleanup error
+        }
+      } catch (subErr) {
+        isoResults.push(`create(ficha sem pagamentos): ${formatFirebaseErrDetail(subErr)}`);
+      }
+
+      // A4: create fichas/999999999996 WITHOUT createdByUid/updatedByUid
+      const isoMinId = 999999999996;
+      const isoMinRef = doc(db, 'fichas', String(isoMinId));
+      try {
+        const noUidPayload = buildFirestoreFichaPayload(
+          { ...baseProbeFicha, id: isoMinId, pagamentos: [] },
+          { mode: 'portal-create', uid: undefined },
+        );
+        await setDoc(isoMinRef, noUidPayload);
+        isoResults.push('create(ficha sem uid): OK');
+        try {
+          await deleteDoc(isoMinRef);
+        } catch {
+          // Ignore cleanup error
+        }
+      } catch (subErr) {
+        isoResults.push(`create(ficha sem uid): ${formatFirebaseErrDetail(subErr)}`);
+      }
+
+      checks.push({
+        id: 'probe-isolation',
+        label: 'Etapa 4b · Sonda de isolamento da causa',
+        status: 'warn',
+        detail: isoResults.join(' | '),
+      });
+    }
+
+    // Etapa 5: Sonda B (Server Read)
+    if (createdOk) {
+      try {
+        const serverSnap = await getDocFromServer(probeRef);
+        const serverData = serverSnap.exists() ? (serverSnap.data() as Record<string, unknown>) : null;
+        createdAtTs = serverData ? extractFirestoreTimestamp(serverData.createdAt) : null;
+        checks.push({
+          id: 'probe-get',
+          label: 'Etapa 5 · Sonda B: Ler carimbo do servidor (get)',
+          status: serverData && createdAtTs ? 'ok' : 'warn',
+          detail:
+            serverData && createdAtTs
+              ? `createdAt Timestamp(${createdAtTs.seconds}, ${createdAtTs.nanoseconds}) lido do servidor.`
+              : `Documento lido, mas createdAt veio como ${serverData ? typeof serverData.createdAt : 'inexistente'}.`,
+        });
+      } catch (err) {
+        checks.push({
+          id: 'probe-get',
+          label: 'Etapa 5 · Sonda B: Ler carimbo do servidor (get)',
+          status: 'error',
+          detail: formatFirebaseErrDetail(err),
+        });
+      }
+
+      // Etapa 6: Sonda C (Targeted updateDoc - Checkout simulation without rewriting createdAt)
+      try {
+        const checkoutPayload = buildFirestoreFichaPayload(
+          {
+            ...baseProbeFicha,
+            status: 'completed',
+            dataCheckout: new Date().toLocaleDateString('pt-BR'),
+            horaSaida: '12:00',
+          },
+          { mode: 'portal-update', uid: resolvedUid || undefined },
+        );
+        const updateFields: Record<string, unknown> = { ...checkoutPayload };
+        delete updateFields.createdAt;
+        delete updateFields.createdByUid;
+        await updateDoc(probeRef, updateFields);
+        checks.push({
+          id: 'probe-update-doc',
+          label: 'Etapa 6 · Sonda C: Atualizar Checkout (updateDoc)',
+          status: 'ok',
+          detail: 'Atualização direcionada (sem reenviar createdAt) aceita pelas regras do servidor.',
+        });
+      } catch (err) {
+        const detail = formatFirebaseErrDetail(err);
+        if (detail.toLowerCase().includes('permission')) rulesOutOfSyncSuspected = true;
+        checks.push({
+          id: 'probe-update-doc',
+          label: 'Etapa 6 · Sonda C: Atualizar Checkout (updateDoc)',
+          status: 'error',
+          detail,
+        });
+      }
+
+      // Etapa 7: Sonda D (Full setDoc preserving createdAt)
+      try {
+        const setUpdatePayload = buildFirestoreFichaPayload(
+          { ...baseProbeFicha, status: 'completed', dataCheckout: new Date().toLocaleDateString('pt-BR') },
+          { mode: 'portal-update', uid: resolvedUid || undefined },
+        );
+        setUpdatePayload.createdAt = createdAtTs ?? serverTimestamp();
+        if (resolvedUid) setUpdatePayload.createdByUid = resolvedUid;
+        await setDoc(probeRef, setUpdatePayload);
+        checks.push({
+          id: 'probe-set-doc',
+          label: 'Etapa 7 · Sonda D: Reescrita completa (setDoc)',
+          status: 'ok',
+          detail: 'Reescrita completa preservando createdAt aceita pelas regras do servidor.',
+        });
+      } catch (err) {
+        const detail = formatFirebaseErrDetail(err);
+        checks.push({
+          id: 'probe-set-doc',
+          label: 'Etapa 7 · Sonda D: Reescrita completa (setDoc)',
+          status: 'warn',
+          detail: `Reescrita setDoc retornou: ${detail}`,
+        });
+      }
+    }
+  } finally {
+    if (createdOk) {
+      try {
+        await deleteDoc(probeRef);
+        checks.push({
+          id: 'probe-delete',
+          label: 'Etapa 8 · Limpeza da sonda (delete)',
+          status: 'ok',
+          detail: 'Documento temporário removido com sucesso.',
+        });
+      } catch (err) {
+        checks.push({
+          id: 'probe-delete',
+          label: 'Etapa 8 · Limpeza da sonda (delete)',
+          status: 'warn',
+          detail: `Não foi possível remover fichas/${probeId}: ${formatFirebaseErrDetail(err)}`,
+        });
+      }
     }
   }
 
@@ -1572,11 +1805,24 @@ export async function repairLegacyFirestoreRecords(uid?: string): Promise<{
         payload.id = raw.id;
       }
       const existingCreatedAt = extractFirestoreTimestamp(raw.createdAt);
-      payload.createdAt = existingCreatedAt ?? serverTimestamp();
-      if (typeof raw.createdByUid === 'string' && raw.createdByUid.length <= 128) {
-        payload.createdByUid = raw.createdByUid;
+      if (existingCreatedAt) {
+        const updateFields: Record<string, unknown> = { ...payload };
+        delete updateFields.createdAt;
+        delete updateFields.createdByUid;
+        if ('pagamentos' in raw && !('pagamentos' in payload)) {
+          updateFields.pagamentos = deleteField();
+        }
+        for (const extraKey of Object.keys(raw).filter((k) => !FICHA_ALLOWED_KEYS.has(k))) {
+          updateFields[extraKey] = deleteField();
+        }
+        await updateDoc(doc(db, 'fichas', d.id), updateFields);
+      } else {
+        payload.createdAt = serverTimestamp();
+        if (typeof raw.createdByUid === 'string' && raw.createdByUid.length <= 128) {
+          payload.createdByUid = raw.createdByUid;
+        }
+        await setDoc(doc(db, 'fichas', d.id), payload);
       }
-      await setDoc(doc(db, 'fichas', d.id), payload);
       repairedFichas++;
     } catch (err) {
       failed.push({
@@ -1601,8 +1847,20 @@ export async function repairLegacyFirestoreRecords(uid?: string): Promise<{
         payload.id = raw.id;
       }
       const existingCreatedAt = extractFirestoreTimestamp(raw.createdAt);
-      payload.createdAt = existingCreatedAt ?? serverTimestamp();
-      await setDoc(doc(db, 'servicos', d.id), payload);
+      if (existingCreatedAt) {
+        const updateFields: Record<string, unknown> = { ...payload };
+        delete updateFields.createdAt;
+        if ('pagamentos' in raw && !('pagamentos' in payload)) {
+          updateFields.pagamentos = deleteField();
+        }
+        for (const extraKey of Object.keys(raw).filter((k) => !SERVICO_ALLOWED_KEYS.has(k))) {
+          updateFields[extraKey] = deleteField();
+        }
+        await updateDoc(doc(db, 'servicos', d.id), updateFields);
+      } else {
+        payload.createdAt = serverTimestamp();
+        await setDoc(doc(db, 'servicos', d.id), payload);
+      }
       repairedServicos++;
     } catch (err) {
       failed.push({

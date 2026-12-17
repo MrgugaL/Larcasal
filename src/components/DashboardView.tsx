@@ -19,10 +19,11 @@ import {
   calcFicha,
   fmt,
   getFichaCategory,
+  getFichaFinanceMonthKey,
   getPaymentsList,
+  getPetsCount,
   getServiceMeta,
   isFichaInMonth,
-  normalizeDateISO,
   summarizePayments,
 } from '../utils/petHelpers';
 
@@ -77,15 +78,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ fichas, tasks, onU
   const availableMonths = useMemo(() => {
     const months = new Set<string>();
     for (const f of fichas) {
-      if (f.mesAno && /^\d{2}\/\d{4}$/.test(f.mesAno)) {
-        months.add(f.mesAno);
-      } else {
-        const ent = normalizeDateISO(f.dataEntrada);
-        if (ent) {
-          const [y, m] = ent.split('-');
-          if (y && m) months.add(`${m}/${y}`);
-        }
-      }
+      const k = getFichaFinanceMonthKey(f);
+      if (k !== 'Sem Data') months.add(k);
     }
     return Array.from(months).sort((a, b) => {
       const [ma, ya] = a.split('/');
@@ -158,7 +152,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ fichas, tasks, onU
       totalRecebido += pay.valorPago;
       totalPendente += pay.saldoRestante;
       if (pay.saldoRestante > 0.01) pendingStays += 1;
-      totalGuests += Math.max(1, f.pets?.length || 0 || 1 + (f.petsAdicionaisData?.length || 0));
+      totalGuests += Math.max(1, getPetsCount(f));
 
       const cat = getFichaCategory(f);
       categoryMap[cat].count += 1;
@@ -436,7 +430,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ fichas, tasks, onU
                 Evolução Mensal Interativa
               </h2>
               <p className="text-xs text-[#7A6052]">
-                Clique em qualquer coluna para inspecionar bruto, comissão descontada e líquido do mês
+                Particular por check-in · Pet Love na quarta-feira de repasse (se cair após a virada, entra no próximo mês)
               </p>
             </div>
           </div>
@@ -472,7 +466,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ fichas, tasks, onU
             <div className="min-w-0 lg:col-span-2">
               <div className="overflow-x-auto rounded-xl border border-[#E6DFD5] bg-[#F8F3ED]/60 p-3 sm:p-4">
                 <div
-                  className="flex min-w-[460px] items-end gap-2.5 pt-6"
+                  className="flex min-w-[540px] items-end gap-2.5 pt-6"
                   style={{ height: `${chartHeight + 56}px` }}
                 >
                   {monthlyStats.map((m) => {
@@ -491,11 +485,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ fichas, tasks, onU
                         }`}
                       >
                         <span
-                          className={`text-[10px] font-bold transition-opacity ${
+                          className={`whitespace-nowrap text-[10px] font-bold transition-opacity ${
                             isActive ? 'text-[#D36F44] opacity-100' : 'text-[#7A6052] opacity-85 group-hover:opacity-100'
                           }`}
                         >
-                          {metric === 'guests' ? `${val}` : `R$${Math.round(val)}`}
+                          {metric === 'guests' ? `${val}` : fmt(val)}
                         </span>
 
                         {metric === 'guests' ? (
@@ -575,7 +569,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ fichas, tasks, onU
                     </div>
                     <div className="flex justify-between">
                       <span className="text-[#7A6052]">Já recebido</span>
-                      <strong className="text-[#1E7E48]">{fmt(Math.max(0, activeBucket.liquido - activeBucket.pendente))}</strong>
+                      <strong className="text-[#1E7E48]">{fmt(activeBucket.recebido)}</strong>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-[#7A6052]">A receber</span>

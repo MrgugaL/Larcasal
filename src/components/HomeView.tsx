@@ -82,8 +82,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
     .sort((a, b) => (normalizeDateISO(a.dataEntrada) || '').localeCompare(normalizeDateISO(b.dataEntrada) || ''));
 
   const currentMesAno = `${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
-  const receitaPendenteMes = activeFichas
-    .filter((f) => isFichaInMonth(f, currentMesAno) && !f.pagamentoRealizado)
+  const receitaPendenteMes = fichas
+    .filter((f) => f.status !== 'cancelled' && f.status !== 'completed' && isFichaInMonth(f, currentMesAno) && !f.pagamentoRealizado)
     .reduce((sum, f) => {
       const liq = calcFicha(f).liquido;
       return sum + summarizePayments(liq, f).saldoRestante;
