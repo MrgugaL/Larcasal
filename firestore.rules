@@ -281,14 +281,19 @@ service cloud.firestore {
       allow update: if isVerifiedEmail()
         && isValidId(fichaId)
         && isValidFicha(incoming())
-        && (!('id' in existing()) || !(existing().id is number) || existing().id < 1 || incoming().id == existing().id)
+        && (
+          isOwnerAdmin()
+          || (
+            (!('id' in existing()) || !(existing().id is number) || existing().id < 1 || incoming().id == existing().id)
+            && (!('createdByUid' in existing()) || !(existing().createdByUid is string) || !('createdByUid' in incoming()) || incoming().createdByUid == existing().createdByUid)
+            && isStaff()
+          )
+        )
         && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
           ? incoming().createdAt == request.time
           : incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
-        && (!('createdByUid' in existing()) || !(existing().createdByUid is string) || !('createdByUid' in incoming()) || incoming().createdByUid == existing().createdByUid)
-        && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid)
-        && isStaff();
+        && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid);
       allow delete: if isValidId(fichaId) && isStaff();
     }
 
@@ -305,13 +310,18 @@ service cloud.firestore {
       allow update: if isVerifiedEmail()
         && isValidId(servicoId)
         && isValidServico(incoming())
-        && (!('id' in existing()) || !(existing().id is number) || existing().id < 1 || incoming().id == existing().id)
+        && (
+          isOwnerAdmin()
+          || (
+            (!('id' in existing()) || !(existing().id is number) || existing().id < 1 || incoming().id == existing().id)
+            && isStaff()
+          )
+        )
         && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
           ? incoming().createdAt == request.time
           : incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
-        && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid)
-        && isStaff();
+        && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid);
       allow delete: if isValidId(servicoId) && isStaff();
     }
 
@@ -351,13 +361,18 @@ service cloud.firestore {
       allow update: if isVerifiedEmail()
         && isValidId(taskId)
         && isValidTask(incoming())
-        && (!('id' in existing()) || !(existing().id is number) || existing().id < 1 || incoming().id == existing().id)
+        && (
+          isOwnerAdmin()
+          || (
+            (!('id' in existing()) || !(existing().id is number) || existing().id < 1 || incoming().id == existing().id)
+            && isStaff()
+          )
+        )
         && ((!('createdAt' in existing()) || !(existing().createdAt is timestamp))
           ? incoming().createdAt == request.time
           : incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
-        && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid)
-        && isStaff();
+        && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid);
       allow delete: if isValidId(taskId) && isStaff();
     }
 
