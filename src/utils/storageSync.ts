@@ -410,9 +410,49 @@ export function getLocalStorageUsage(): { bytes: number; mb: number; level: 'ok'
   return { bytes, mb, level };
 }
 
+export function parseFirestoreErrorInfo(err: unknown): {
+  rawError: string;
+  operationType?: string;
+  path?: string | null;
+  email?: string | null;
+  emailVerified?: boolean | null;
+  isPermissionDenied: boolean;
+} | null {
+  const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  if (!msg.trim().startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(msg) as {
+      error?: unknown;
+      operationType?: unknown;
+      path?: unknown;
+      authInfo?: { email?: unknown; emailVerified?: unknown };
+    };
+    if (typeof parsed.error !== 'string') return null;
+    const isPermissionDenied = parsed.error.toLowerCase().includes('permission');
+    return {
+      rawError: parsed.error,
+      operationType: typeof parsed.operationType === 'string' ? parsed.operationType : undefined,
+      path: typeof parsed.path === 'string' || parsed.path === null ? parsed.path : undefined,
+      email: typeof parsed.authInfo?.email === 'string' ? parsed.authInfo.email : undefined,
+      emailVerified: typeof parsed.authInfo?.emailVerified === 'boolean' ? parsed.authInfo.emailVerified : undefined,
+      isPermissionDenied,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function diagnoseCloudError(err: unknown): string {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return 'Sem conexão com a internet no aparelho. Verifique o Wi-Fi ou dados móveis.';
+  }
+  const fsInfo = parseFirestoreErrorInfo(err);
+  if (fsInfo) {
+    if (fsInfo.isPermissionDenied) {
+      const target = fsInfo.path ? ` (${fsInfo.path})` : '';
+      return `Permissão negada no servidor ao tentar ${fsInfo.operationType || 'gravar'}${target}. Verifique as regras publicadas no banco ou execute o Diagnóstico e Reparo na aba Config.`;
+    }
+    return fsInfo.rawError;
   }
   if (err instanceof Error) {
     if (err.name === 'AbortError') {
