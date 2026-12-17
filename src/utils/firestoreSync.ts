@@ -132,44 +132,54 @@ function sanitizeSafeCloudPhoto(foto?: string): string {
 
 function buildCompactPetsArray(f: Partial<Ficha>): PetData[] {
   const list = getPetsList(f);
-  return list.slice(0, 10).map((p) => ({
-    petNome: clip(p.petNome || 'Pet', 120) || 'Pet',
-    petEspecie: clip(p.petEspecie, 60),
-    petRaca: clip(p.petRaca, 80),
-    petSexo: clip(p.petSexo, 24),
-    petIdade: clip(p.petIdade, 40),
-    petPeso: clip(p.petPeso, 40),
-    petPorte: clip(p.petPorte, 40),
-    petCastrado: clip(p.petCastrado, 24),
-    petPelagem: clip(p.petPelagem, 80),
-    necessidades: clip(p.necessidades, 120),
-    ansioso: clip(p.ansioso, 60),
-    ansiosoObs: clip(p.ansiosoObs, 600),
-    ficouLonge: clip(p.ficouLonge, 60),
-    ficouLongeObs: clip(p.ficouLongeObs, 600),
-    petObs: clip(p.petObs, 1500),
-    passeia: clip(p.passeia, 60),
-    passeioQtdDia: clip(p.passeioQtdDia, 60),
-    passeioDuracao: clip(p.passeioDuracao, 60),
-    horaPasseio: clip(p.horaPasseio, 24),
-    passeioColeira: clip(p.passeioColeira, 60),
-    racaoTipo: clip(p.racaoTipo, 160),
-    racaoQtd: clip(p.racaoQtd, 60),
-    racaoRef: clip(p.racaoRef, 40),
-    hora1: clip(p.hora1, 24),
-    hora2: clip(p.hora2, 24),
-    hora3: clip(p.hora3, 24),
-    horasAlim: clip(p.horasAlim, 160),
-    petisco: clip(p.petisco, 60),
-    alimentoProib: clip(p.alimentoProib, 400),
-    alimentoObs: clip(p.alimentoObs, 1000),
-    petAlergia: clip(p.petAlergia, 800),
-    petMed: clip(p.petMed, 800),
-    vetNome: clip(p.vetNome, 120),
-    vetTel: clip(p.vetTel, 40),
-    petVacinas: clip(p.petVacinas, 80),
-    petParasita: clip(p.petParasita, 80),
-  }));
+  const petStringLimits: Array<[keyof Omit<PetData, 'petNome'>, number]> = [
+    ['petEspecie', 60],
+    ['petRaca', 80],
+    ['petSexo', 24],
+    ['petIdade', 40],
+    ['petPeso', 40],
+    ['petPorte', 40],
+    ['petCastrado', 24],
+    ['petPelagem', 80],
+    ['necessidades', 120],
+    ['ansioso', 60],
+    ['ansiosoObs', 600],
+    ['ficouLonge', 60],
+    ['ficouLongeObs', 600],
+    ['petObs', 1500],
+    ['passeia', 60],
+    ['passeioQtdDia', 60],
+    ['passeioDuracao', 60],
+    ['horaPasseio', 24],
+    ['passeioColeira', 60],
+    ['racaoTipo', 160],
+    ['racaoQtd', 60],
+    ['racaoRef', 40],
+    ['hora1', 24],
+    ['hora2', 24],
+    ['hora3', 24],
+    ['horasAlim', 160],
+    ['petisco', 60],
+    ['alimentoProib', 400],
+    ['alimentoObs', 1000],
+    ['petAlergia', 800],
+    ['petMed', 800],
+    ['vetNome', 120],
+    ['vetTel', 40],
+    ['petVacinas', 80],
+    ['petParasita', 80],
+  ];
+
+  return list.slice(0, 10).map((p) => {
+    const compact: PetData = {
+      petNome: clip(p.petNome || 'Pet', 120) || 'Pet',
+    };
+    for (const [key, maxLen] of petStringLimits) {
+      const val = clip(p[key], maxLen);
+      if (val) compact[key] = val;
+    }
+    return compact;
+  });
 }
 
 function sanitizePaymentsArray(raw: unknown): PagamentoItem[] {
@@ -179,13 +189,15 @@ function sanitizePaymentsArray(raw: unknown): PagamentoItem[] {
     .filter((item) => item && typeof item === 'object')
     .map((item, idx) => {
       const p = item as Record<string, unknown>;
+      const pagador = clip(p.pagador, 120);
+      const obs = clip(p.obs, 200);
       return {
         id: clip(p.id || `pg-${idx + 1}`, 64) || `pg-${idx + 1}`,
         valor: num(p.valor, 0, 10000000),
         forma: clip(p.forma || 'Pix', 60) || 'Pix',
         data: normalizeDateISO(clip(p.data, 24)) || clip(p.data, 24),
-        pagador: clip(p.pagador, 120),
-        obs: clip(p.obs, 200),
+        ...(pagador ? { pagador } : {}),
+        ...(obs ? { obs } : {}),
       };
     });
 }
@@ -199,6 +211,8 @@ export function hydrateFichaFromFirestore(raw: Record<string, unknown>, localPho
   const localPhoto = localPhotos[`ficha:${f.id}`] || '';
   const pagamentos = sanitizePaymentsArray(f.pagamentos);
 
+  const resolvedPets = pets.length > 0 ? pets : f.petNome ? [{ petNome: String(f.petNome) }] : [];
+
   return {
     ...f,
     ...(p1 ? p1 : {}),
@@ -207,9 +221,12 @@ export function hydrateFichaFromFirestore(raw: Record<string, unknown>, localPho
     dataSaida: sai,
     status: f.status || 'active',
     foto: f.foto || localPhoto,
+    extraDiaria: Number(f.extraDiaria) || 0,
+    agendarLembrete: Boolean(f.agendarLembrete),
+    autoCheckin: Boolean(f.autoCheckin),
     itensTrouxe: Array.isArray(f.itensTrouxe) ? f.itensTrouxe : [],
     pagamentos,
-    pets,
+    pets: resolvedPets,
     petsAdicionaisData:
       Array.isArray(f.petsAdicionaisData) && f.petsAdicionaisData.length > 0
         ? f.petsAdicionaisData
@@ -265,6 +282,60 @@ export function buildFirestoreFichaPayload(
             : 'active';
 
   const pagamentos = opts.mode === 'client-create' ? [] : sanitizePaymentsArray(ficha.pagamentos);
+  const itensTrouxe = Array.isArray(ficha.itensTrouxe)
+    ? ficha.itensTrouxe.slice(0, 40).map((it) => clip(it, 160)).filter(Boolean)
+    : [];
+  const petsAdicionais = Array.isArray(ficha.petsAdicionaisData)
+    ? ficha.petsAdicionaisData
+        .slice(0, 10)
+        .filter((ap) => Boolean(ap && typeof ap === 'object' && clip(ap.nome, 120).length > 0))
+        .map((ap) => {
+          const entry: Record<string, string> = { nome: clip(ap.nome, 120) };
+          const extras: Array<[string, unknown, number]> = [
+            ['especie', ap.especie, 60],
+            ['raca', ap.raca, 80],
+            ['sexo', ap.sexo, 24],
+            ['idade', ap.idade, 40],
+            ['peso', ap.peso, 40],
+            ['porte', ap.porte, 40],
+            ['castrado', ap.castrado, 24],
+          ];
+          for (const [k, raw, maxLen] of extras) {
+            const v = clip(raw, maxLen);
+            if (v) entry[k] = v;
+          }
+          return entry;
+        })
+    : [];
+
+  const optionalStrings: Array<[string, unknown, number]> = [
+    ['ownerEmail', ficha.ownerEmail, 160],
+    ['ownerEnd', ficha.ownerEnd, 300],
+    ['emergNome', ficha.emergNome, 160],
+    ['emergRel', ficha.emergRel, 80],
+    ['emergTel', ficha.emergTel, 40],
+    ['emergTel2', ficha.emergTel2, 40],
+    ['horaEntrada', ficha.horaEntrada, 24],
+    ['horaSaida', ficha.horaSaida, 24],
+    ['petCama', ficha.petCama, 120],
+    ['obsHosp', ficha.obsHosp, 3000],
+    ['dataCancelamento', ficha.dataCancelamento, 32],
+    ['dataCheckout', ficha.dataCheckout, 32],
+    ...(opts.mode === 'client-create'
+      ? ([] as Array<[string, unknown, number]>)
+      : ([
+          ['dataPagamento', normalizeDateISO(ficha.dataPagamento) || clip(ficha.dataPagamento, 24), 24],
+          ['formaPagamento', ficha.formaPagamento, 60],
+        ] as Array<[string, unknown, number]>)),
+  ];
+
+  const extraDiariaVal = opts.mode === 'client-create' ? 0 : num(ficha.extraDiaria, 0, 100000);
+  const safeFoto = sanitizeSafeCloudPhoto(ficha.foto);
+  const hasDetailedPets =
+    opts.mode === 'client-create'
+      ? compactPets.length > 0
+      : compactPets.length > 1 || (compactPets.length === 1 && Object.keys(compactPets[0]).length > 1);
+
   const base: Record<string, unknown> = {
     id: Math.max(1, Math.abs(Math.floor(Number(ficha.id) || Date.now()))),
     num: clip(ficha.num || '001', 24) || '001',
@@ -278,57 +349,32 @@ export function buildFirestoreFichaPayload(
     petNome: primaryName,
     ownerNome: opts.mode === 'client-create' ? clip(ficha.ownerNome || 'Tutor', 160) : clip(ficha.ownerNome, 160),
     ownerTel: opts.mode === 'client-create' ? clip(ficha.ownerTel || '000000', 40) : clip(ficha.ownerTel, 40),
-    ownerEmail: clip(ficha.ownerEmail, 160),
-    ownerEnd: clip(ficha.ownerEnd, 300),
-    emergNome: clip(ficha.emergNome, 160),
-    emergRel: clip(ficha.emergRel, 80),
-    emergTel: clip(ficha.emergTel, 40),
-    emergTel2: clip(ficha.emergTel2, 40),
     dataEntrada: ent,
-    horaEntrada: clip(ficha.horaEntrada, 24),
     dataSaida: sai,
-    horaSaida: clip(ficha.horaSaida, 24),
-    petCama: clip(ficha.petCama, 120),
     numDias: num(ficha.numDias, 0, 3660),
     valorDiaria: opts.mode === 'client-create' ? 0 : num(ficha.valorDiaria, 0, 100000),
-    extraDiaria: opts.mode === 'client-create' ? 0 : num(ficha.extraDiaria, 0, 100000),
     total: opts.mode === 'client-create' ? 0 : num(ficha.total, 0, 10000000),
-    obsHosp: clip(ficha.obsHosp, 3000),
-    foto: sanitizeSafeCloudPhoto(ficha.foto),
-    itensTrouxe: Array.isArray(ficha.itensTrouxe)
-      ? ficha.itensTrouxe.slice(0, 40).map((it) => clip(it, 160)).filter(Boolean)
-      : [],
-    agendarLembrete: Boolean(ficha.agendarLembrete),
     pagamentoRealizado: opts.mode === 'client-create' ? false : Boolean(ficha.pagamentoRealizado),
     pagamentoAdiantado: opts.mode === 'client-create' ? false : Boolean(ficha.pagamentoAdiantado),
     valorPago: opts.mode === 'client-create' ? 0 : num(ficha.valorPago, 0, 10000000),
-    dataPagamento: opts.mode === 'client-create' ? '' : clip(ficha.dataPagamento, 24),
-    formaPagamento: opts.mode === 'client-create' ? '' : clip(ficha.formaPagamento, 60),
-    ...(pagamentos.length > 0 ? { pagamentos } : {}),
     status: resolvedStatus,
-    autoCheckin: Boolean(ficha.autoCheckin),
-    dataCancelamento: clip(ficha.dataCancelamento, 32),
-    dataCheckout: clip(ficha.dataCheckout, 32),
-    pets: compactPets,
-    petsAdicionaisData: Array.isArray(ficha.petsAdicionaisData)
-      ? ficha.petsAdicionaisData
-          .slice(0, 10)
-          .filter((ap) => Boolean(ap && typeof ap === 'object' && clip(ap.nome, 120).length > 0))
-          .map((ap) => ({
-            nome: clip(ap.nome, 120),
-            especie: clip(ap.especie, 60),
-            raca: clip(ap.raca, 80),
-            sexo: clip(ap.sexo, 24),
-            idade: clip(ap.idade, 40),
-            peso: clip(ap.peso, 40),
-            porte: clip(ap.porte, 40),
-            castrado: clip(ap.castrado, 24),
-          }))
-      : [],
     updatedAt: serverTimestamp(),
   };
 
-  if (ficha._isService !== undefined) base._isService = Boolean(ficha._isService);
+  for (const [key, rawVal, maxLen] of optionalStrings) {
+    const val = clip(rawVal, maxLen);
+    if (val) base[key] = val;
+  }
+  if (extraDiariaVal > 0) base.extraDiaria = extraDiariaVal;
+  if (safeFoto) base.foto = safeFoto;
+  if (itensTrouxe.length > 0) base.itensTrouxe = itensTrouxe;
+  if (ficha.agendarLembrete) base.agendarLembrete = true;
+  if (ficha.autoCheckin) base.autoCheckin = true;
+  if (pagamentos.length > 0) base.pagamentos = pagamentos;
+  if (hasDetailedPets) base.pets = compactPets;
+  if (petsAdicionais.length > 0) base.petsAdicionaisData = petsAdicionais;
+
+  if (ficha._isService) base._isService = true;
   const parsedServiceId = Number(ficha._serviceId);
   if (ficha._serviceId !== undefined && Number.isFinite(parsedServiceId) && Math.abs(Math.floor(parsedServiceId)) >= 1) {
     base._serviceId = Math.abs(Math.floor(parsedServiceId));
@@ -351,28 +397,35 @@ export function buildFirestoreServicoPayload(
   uid?: string,
 ): Record<string, unknown> {
   const pagamentos = sanitizePaymentsArray(srv.pagamentos);
+  const safeFoto = sanitizeSafeCloudPhoto(srv.foto);
   const payload: Record<string, unknown> = {
     id: Math.max(1, Math.abs(Math.floor(Number(srv.id) || Date.now()))),
     tipo: srv.tipo === 'hospedagem' || srv.tipo === 'petsitter' ? srv.tipo : 'creche',
     petNome: clip(srv.petNome || 'Pet', 120) || 'Pet',
     dataInicio: normalizeDateISO(srv.dataInicio) || clip(srv.dataInicio, 24),
-    dataFim: normalizeDateISO(srv.dataFim || srv.dataInicio) || clip(srv.dataFim || srv.dataInicio, 24),
-    horaInicio: clip(srv.horaInicio, 24),
-    horaFim: clip(srv.horaFim, 24),
-    endereco: clip(srv.endereco, 300),
     valor: num(srv.valor, 0, 1000000),
-    contato: clip(srv.contato, 80),
-    obs: clip(srv.obs, 2000),
-    foto: sanitizeSafeCloudPhoto(srv.foto),
-    agendarLembrete: Boolean(srv.agendarLembrete),
     pagamentoRealizado: Boolean(srv.pagamentoRealizado),
     pagamentoAdiantado: Boolean(srv.pagamentoAdiantado),
     valorPago: num(srv.valorPago, 0, 1000000),
-    dataPagamento: normalizeDateISO(srv.dataPagamento) || clip(srv.dataPagamento, 24),
-    formaPagamento: clip(srv.formaPagamento, 60),
-    ...(pagamentos.length > 0 ? { pagamentos } : {}),
     updatedAt: serverTimestamp(),
   };
+
+  const optionalStrings: Array<[string, string]> = [
+    ['dataFim', normalizeDateISO(srv.dataFim || srv.dataInicio) || clip(srv.dataFim || srv.dataInicio, 24)],
+    ['horaInicio', clip(srv.horaInicio, 24)],
+    ['horaFim', clip(srv.horaFim, 24)],
+    ['endereco', clip(srv.endereco, 300)],
+    ['contato', clip(srv.contato, 80)],
+    ['obs', clip(srv.obs, 2000)],
+    ['dataPagamento', normalizeDateISO(srv.dataPagamento) || clip(srv.dataPagamento, 24)],
+    ['formaPagamento', clip(srv.formaPagamento, 60)],
+  ];
+  for (const [k, v] of optionalStrings) {
+    if (v) payload[k] = v;
+  }
+  if (safeFoto) payload.foto = safeFoto;
+  if (srv.agendarLembrete) payload.agendarLembrete = true;
+  if (pagamentos.length > 0) payload.pagamentos = pagamentos;
   if (mode === 'create') payload.createdAt = serverTimestamp();
   if (uid) payload.updatedByUid = uid;
   return payload;
@@ -390,7 +443,59 @@ export async function submitClientFichaToFirestore(ficha: Ficha): Promise<string
   }
 }
 
+function buildFichaUpdateFields(
+  existingData: Record<string, unknown>,
+  payload: Record<string, unknown>,
+): Record<string, unknown> {
+  const updateFields: Record<string, unknown> = { ...payload };
+  delete updateFields.createdAt;
+  delete updateFields.createdByUid;
+
+  if (
+    'createdByUid' in existingData &&
+    (typeof existingData.createdByUid !== 'string' || existingData.createdByUid.length > 128)
+  ) {
+    updateFields.createdByUid = deleteField();
+  }
+  for (const existingKey of Object.keys(existingData)) {
+    if (!FICHA_ALLOWED_KEYS.has(existingKey)) {
+      updateFields[existingKey] = deleteField();
+      continue;
+    }
+    if (existingKey !== 'createdAt' && existingKey !== 'createdByUid' && !(existingKey in payload)) {
+      updateFields[existingKey] = deleteField();
+    }
+  }
+  return updateFields;
+}
+
+function buildServicoUpdateFields(
+  existingData: Record<string, unknown>,
+  payload: Record<string, unknown>,
+): Record<string, unknown> {
+  const updateFields: Record<string, unknown> = { ...payload };
+  delete updateFields.createdAt;
+  for (const existingKey of Object.keys(existingData)) {
+    if (!SERVICO_ALLOWED_KEYS.has(existingKey)) {
+      updateFields[existingKey] = deleteField();
+      continue;
+    }
+    if (existingKey !== 'createdAt' && !(existingKey in payload)) {
+      updateFields[existingKey] = deleteField();
+    }
+  }
+  return updateFields;
+}
+
+function isPermissionDeniedError(err: unknown): boolean {
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  return code.toLowerCase().includes('permission') || msg.toLowerCase().includes('permission');
+}
+
 export async function saveFichaToFirestore(ficha: Ficha, existsInCloud: boolean, uid?: string): Promise<void> {
+  const effectiveUid = uid || auth.currentUser?.uid || undefined;
   const docId = String(Math.abs(Math.floor(Number(ficha.id) || Date.now())));
   const path = `fichas/${docId}`;
   if (ficha.foto && ficha.foto.startsWith('data:image/')) {
@@ -404,7 +509,7 @@ export async function saveFichaToFirestore(ficha: Ficha, existsInCloud: boolean,
     if (snap.exists()) {
       opType = OperationType.UPDATE;
       const existingData = snap.data() as Record<string, unknown>;
-      const payload = buildFirestoreFichaPayload(ficha, { mode: 'portal-update', uid });
+      const payload = buildFirestoreFichaPayload(ficha, { mode: 'portal-update', uid: effectiveUid });
       if (typeof existingData.id === 'number' && Number.isFinite(existingData.id) && existingData.id >= 1) {
         payload.id = existingData.id;
       }
@@ -434,22 +539,23 @@ export async function saveFichaToFirestore(ficha: Ficha, existsInCloud: boolean,
         payloadKeysCount: Object.keys(payload).length,
       };
       if (canUseTargetedUpdate) {
-        const updateFields: Record<string, unknown> = { ...payload };
-        delete updateFields.createdAt;
-        delete updateFields.createdByUid;
-        if ('pagamentos' in existingData && !('pagamentos' in payload)) {
-          updateFields.pagamentos = deleteField();
+        const updateFields = buildFichaUpdateFields(existingData, payload);
+        try {
+          await updateDoc(ref, updateFields);
+        } catch (updateErr) {
+          if (isPermissionDeniedError(updateErr)) {
+            debugMeta.fallbackAttempt = 'setDoc-preserving-createdAt';
+            await setDoc(ref, payload);
+          } else {
+            throw updateErr;
+          }
         }
-        for (const extraKey of extraLegacyKeys) {
-          updateFields[extraKey] = deleteField();
-        }
-        await updateDoc(ref, updateFields);
       } else {
         await setDoc(ref, payload);
       }
     } else {
       opType = OperationType.CREATE;
-      const payload = buildFirestoreFichaPayload(ficha, { mode: 'portal-create', uid });
+      const payload = buildFirestoreFichaPayload(ficha, { mode: 'portal-create', uid: effectiveUid });
       const localSchemaErrors = validateFichaPayloadForRules(payload);
       if (localSchemaErrors.length > 0) {
         throw new Error(`Validação prévia da ficha falhou: ${localSchemaErrors.join('; ')}`);
@@ -473,6 +579,7 @@ export async function deleteFichaFromFirestore(fichaId: number): Promise<void> {
 }
 
 export async function saveServicoToFirestore(srv: Servico, existsInCloud: boolean, uid?: string): Promise<void> {
+  const effectiveUid = uid || auth.currentUser?.uid || undefined;
   const docId = String(Math.abs(Math.floor(Number(srv.id) || Date.now())));
   if (srv.foto && srv.foto.startsWith('data:image/')) {
     saveLocalPhoto('srv', srv.id, srv.foto);
@@ -484,7 +591,7 @@ export async function saveServicoToFirestore(srv: Servico, existsInCloud: boolea
     if (snap.exists()) {
       opType = OperationType.UPDATE;
       const existingData = snap.data() as Record<string, unknown>;
-      const payload = buildFirestoreServicoPayload(srv, 'update', uid);
+      const payload = buildFirestoreServicoPayload(srv, 'update', effectiveUid);
       if (typeof existingData.id === 'number' && Number.isFinite(existingData.id) && existingData.id >= 1) {
         payload.id = existingData.id;
       }
@@ -494,23 +601,23 @@ export async function saveServicoToFirestore(srv: Servico, existsInCloud: boolea
       if (localErrors.length > 0) {
         throw new Error(`Validação prévia do serviço falhou: ${localErrors.join('; ')}`);
       }
-      const extraLegacyKeys = Object.keys(existingData).filter((k) => !SERVICO_ALLOWED_KEYS.has(k));
       if (existingCreatedAt) {
-        const updateFields: Record<string, unknown> = { ...payload };
-        delete updateFields.createdAt;
-        if ('pagamentos' in existingData && !('pagamentos' in payload)) {
-          updateFields.pagamentos = deleteField();
+        const updateFields = buildServicoUpdateFields(existingData, payload);
+        try {
+          await updateDoc(ref, updateFields);
+        } catch (updateErr) {
+          if (isPermissionDeniedError(updateErr)) {
+            await setDoc(ref, payload);
+          } else {
+            throw updateErr;
+          }
         }
-        for (const extraKey of extraLegacyKeys) {
-          updateFields[extraKey] = deleteField();
-        }
-        await updateDoc(ref, updateFields);
       } else {
         await setDoc(ref, payload);
       }
     } else {
       opType = OperationType.CREATE;
-      const payload = buildFirestoreServicoPayload(srv, 'create', uid);
+      const payload = buildFirestoreServicoPayload(srv, 'create', effectiveUid);
       const localErrors = validateServicoPayloadForRules(payload);
       if (localErrors.length > 0) {
         throw new Error(`Validação prévia do serviço falhou: ${localErrors.join('; ')}`);
@@ -1275,8 +1382,31 @@ export function validateFichaPayloadForRules(data: Record<string, unknown>): str
   if (typeof data.petNome !== 'string' || data.petNome.length > 120) errors.push('petNome inválido');
   if (typeof data.ownerNome !== 'string' || data.ownerNome.length > 160) errors.push('ownerNome inválido');
   if (typeof data.ownerTel !== 'string' || data.ownerTel.length > 40) errors.push('ownerTel inválido');
-  if (typeof data.foto === 'string' && (data.foto.length > 500 || data.foto.startsWith('data:'))) {
-    errors.push('foto inválida (URL > 500 ou data URI)');
+  if (typeof data.foto === 'string' && (data.foto.length > 500 || (data.foto.length > 0 && !data.foto.startsWith('https://')))) {
+    errors.push('foto inválida (aceita apenas URL https:// até 500 chars)');
+  }
+  const optionalStringMax: Array<[string, number]> = [
+    ['ownerEmail', 160],
+    ['ownerEnd', 300],
+    ['emergNome', 160],
+    ['emergRel', 80],
+    ['emergTel', 40],
+    ['emergTel2', 40],
+    ['horaEntrada', 24],
+    ['horaSaida', 24],
+    ['petCama', 120],
+    ['obsHosp', 3000],
+    ['dataPagamento', 24],
+    ['formaPagamento', 60],
+    ['dataCancelamento', 32],
+    ['dataCheckout', 32],
+    ['createdByUid', 128],
+    ['updatedByUid', 128],
+  ];
+  for (const [key, maxLen] of optionalStringMax) {
+    if (data[key] !== undefined && (typeof data[key] !== 'string' || data[key].length > maxLen)) {
+      errors.push(`${key} inválido`);
+    }
   }
   if (data.status !== 'active' && data.status !== 'hospedado' && data.status !== 'completed' && data.status !== 'cancelled') {
     errors.push('status inválido');
@@ -1294,6 +1424,12 @@ export function validateFichaPayloadForRules(data: Record<string, unknown>): str
     const pet0 = data.pets[0] as Record<string, unknown>;
     if (!pet0 || typeof pet0.petNome !== 'string' || pet0.petNome.length > 120) {
       errors.push('pets[0].petNome inválido');
+    }
+  }
+  if (Array.isArray(data.petsAdicionaisData) && data.petsAdicionaisData.length > 0) {
+    const ap0 = data.petsAdicionaisData[0] as Record<string, unknown>;
+    if (!ap0 || typeof ap0.nome !== 'string' || ap0.nome.length > 120) {
+      errors.push('petsAdicionaisData[0].nome inválido');
     }
   }
   return errors;
@@ -1317,8 +1453,8 @@ export function validateServicoPayloadForRules(data: Record<string, unknown>): s
   if (data.tipo !== 'hospedagem' && data.tipo !== 'creche' && data.tipo !== 'petsitter') {
     errors.push('tipo inválido');
   }
-  if (typeof data.foto === 'string' && (data.foto.length > 500 || data.foto.startsWith('data:'))) {
-    errors.push('foto inválida');
+  if (typeof data.foto === 'string' && (data.foto.length > 500 || (data.foto.length > 0 && !data.foto.startsWith('https://')))) {
+    errors.push('foto inválida (aceita apenas URL https:// até 500 chars)');
   }
   return errors;
 }
@@ -1345,11 +1481,22 @@ function inspectServerDocumentForLegacyIssues(
   if (extraKeys.length > 0) {
     reasons.push(`chaves extras legadas (${extraKeys.slice(0, 4).join(', ')})`);
   }
-  if (typeof data.foto === 'string' && data.foto.startsWith('data:')) {
-    reasons.push('foto em base64 inline');
+  if (typeof data.foto === 'string' && data.foto.length > 0 && !data.foto.startsWith('https://')) {
+    reasons.push(data.foto.startsWith('data:') ? 'foto em base64 inline' : 'foto sem URL https://');
   }
-  if (kind === 'fichas' && typeof data.mesAno === 'string' && data.mesAno.length > 16) {
-    reasons.push('mesAno acima de 16 caracteres');
+  if (kind === 'fichas') {
+    if (typeof data.mesAno === 'string' && data.mesAno.length > 16) {
+      reasons.push('mesAno acima de 16 caracteres');
+    }
+    if ('_isService' in data && typeof data._isService !== 'boolean') {
+      reasons.push('_isService com tipo inválido');
+    }
+    if ('_serviceId' in data && (typeof data._serviceId !== 'number' || !Number.isFinite(data._serviceId))) {
+      reasons.push('_serviceId com tipo inválido');
+    }
+    if ('createdByUid' in data && (typeof data.createdByUid !== 'string' || data.createdByUid.length > 128)) {
+      reasons.push('createdByUid inválido');
+    }
   }
   return reasons;
 }
@@ -1540,9 +1687,139 @@ export async function runFirebaseDiagnostic(uid?: string): Promise<FirebaseDiagn
   let createdOk = false;
   let createdAtTs: Timestamp | null = null;
 
+  const isoProbeRef = doc(db, 'fichas', '999999999994');
+  const makeMinimalFichaDoc = (docId: number, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+    id: docId,
+    num: 'TST',
+    dataCriacao: new Date().toLocaleDateString('pt-BR'),
+    mesAno: '12/2026',
+    source: 'portal',
+    _importada: false,
+    categoriaServico: 'hospedagem',
+    tipoServico: 'particular',
+    comissaoPetlove: 0,
+    petNome: 'Sonda Campo',
+    ownerNome: 'Teste Sistema',
+    ownerTel: '0000000000',
+    dataEntrada: '2026-12-17',
+    dataSaida: '2026-12-18',
+    numDias: 1,
+    valorDiaria: 65,
+    total: 65,
+    pagamentoRealizado: false,
+    pagamentoAdiantado: false,
+    valorPago: 0,
+    status: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    ...extra,
+  });
+
+  const probeMinimalGroup = async (label: string, extra: Record<string, unknown>): Promise<{ ok: boolean; text: string }> => {
+    const isoId = 999999999994;
+    try {
+      await setDoc(isoProbeRef, makeMinimalFichaDoc(isoId, extra));
+      try {
+        await deleteDoc(isoProbeRef);
+      } catch {
+        // Ignore cleanup error
+      }
+      return { ok: true, text: `${label}: OK` };
+    } catch (subErr) {
+      return { ok: false, text: `${label}: ${formatFirebaseErrDetail(subErr)}` };
+    }
+  };
+
+  const runFieldByFieldProbes = async (includeCoreAndUid: boolean): Promise<{ results: string[]; anyFailed: boolean }> => {
+    const results: string[] = [];
+    let anyFailed = false;
+
+    const record = (res: { ok: boolean; text: string }) => {
+      if (!res.ok) anyFailed = true;
+      results.push(res.text);
+    };
+
+    if (includeCoreAndUid) {
+      record(await probeMinimalGroup('create(ficha minima)', {}));
+      if (resolvedUid) {
+        record(await probeMinimalGroup('+uid', { createdByUid: resolvedUid, updatedByUid: resolvedUid }));
+      }
+    }
+
+    const stringEntries: Array<[string, string]> = [
+      ['ownerEmail', 'teste@larcasal.pet'],
+      ['ownerEnd', 'Rua Teste 1'],
+      ['emergNome', 'Contato'],
+      ['emergRel', 'Irma'],
+      ['emergTel', '11999999999'],
+      ['emergTel2', '11888888888'],
+      ['horaEntrada', '10:00'],
+      ['horaSaida', '18:00'],
+      ['petCama', 'Cama 1'],
+      ['obsHosp', 'Observacao teste'],
+      ['dataPagamento', '2026-12-17'],
+      ['formaPagamento', 'Pix'],
+      ['dataCancelamento', ''],
+      ['dataCheckout', '2026-12-18'],
+    ];
+    const stringGroup = await probeMinimalGroup('+strings', Object.fromEntries(stringEntries));
+    record(stringGroup);
+    if (!stringGroup.ok) {
+      for (const [k, v] of stringEntries) {
+        record(await probeMinimalGroup(`+${k}`, { [k]: v }));
+      }
+    }
+
+    record(await probeMinimalGroup('+foto("")', { foto: '' }));
+    record(await probeMinimalGroup('+foto(https)', { foto: 'https://example.com/pet.jpg' }));
+
+    const flagEntries: Array<[string, unknown]> = [
+      ['extraDiaria', 10],
+      ['agendarLembrete', true],
+      ['autoCheckin', true],
+      ['_isService', true],
+      ['_serviceId', 123],
+    ];
+    const flagsGroup = await probeMinimalGroup('+flags', Object.fromEntries(flagEntries));
+    record(flagsGroup);
+    if (!flagsGroup.ok) {
+      for (const [k, v] of flagEntries) {
+        record(await probeMinimalGroup(`+${k}`, { [k]: v }));
+      }
+    }
+
+    record(await probeMinimalGroup('+itensTrouxe', { itensTrouxe: ['Ração'] }));
+    record(await probeMinimalGroup('+pets', { pets: [{ petNome: 'Sonda Pet', petEspecie: 'Cachorro' }] }));
+    record(await probeMinimalGroup('+petsAdicionais', { petsAdicionaisData: [{ nome: 'Sonda Pet 2', especie: 'Gato' }] }));
+    record(
+      await probeMinimalGroup('+pagamentos', {
+        pagamentos: [{ id: 'pg-probe', valor: 10, forma: 'Pix', data: '2026-12-17', pagador: 'Teste' }],
+      }),
+    );
+
+    if (includeCoreAndUid) {
+      try {
+        await setDoc(isoProbeRef, makeMinimalFichaDoc(999999999994));
+        await updateDoc(isoProbeRef, { status: 'completed', updatedAt: serverTimestamp() });
+        await deleteDoc(isoProbeRef);
+        results.push('update(minima): OK');
+      } catch (updErr) {
+        anyFailed = true;
+        results.push(`update(minima): ${formatFirebaseErrDetail(updErr)}`);
+        try {
+          await deleteDoc(isoProbeRef);
+        } catch {
+          // Ignore cleanup error
+        }
+      }
+    }
+
+    return { results, anyFailed };
+  };
+
   try {
     // Clean any leftover probe documents before starting so Sonda A always tests a pure CREATE
-    for (const staleRef of [probeRef, oldProbeRef]) {
+    for (const staleRef of [probeRef, oldProbeRef, isoProbeRef]) {
       try {
         const staleSnap = await getDocFromServer(staleRef);
         if (staleSnap.exists()) await deleteDoc(staleRef);
@@ -1567,7 +1844,7 @@ export async function runFirebaseDiagnostic(uid?: string): Promise<FirebaseDiagn
         id: 'probe-create',
         label: 'Etapa 4 · Sonda A: Criar ficha (create)',
         status: 'ok',
-        detail: `Documento fichas/${probeId} criado com sucesso.`,
+        detail: `Documento fichas/${probeId} criado com sucesso (${Object.keys(createPayload).length} campos enxutos).`,
       });
     } catch (err) {
       const detail = formatFirebaseErrDetail(err);
@@ -1612,49 +1889,26 @@ export async function runFirebaseDiagnostic(uid?: string): Promise<FirebaseDiagn
         isoResults.push(`create(task): ${formatFirebaseErrDetail(subErr)}`);
       }
 
-      // A3: create fichas/999999999998 WITHOUT pagamentos or extra optional fields
-      const isoFichaId = 999999999997;
-      const isoFichaRef = doc(db, 'fichas', String(isoFichaId));
-      try {
-        const noPayPayload = buildFirestoreFichaPayload(
-          { ...baseProbeFicha, id: isoFichaId, pagamentos: [] },
-          { mode: 'portal-create', uid: resolvedUid || undefined },
-        );
-        await setDoc(isoFichaRef, noPayPayload);
-        isoResults.push('create(ficha sem pagamentos): OK');
-        try {
-          await deleteDoc(isoFichaRef);
-        } catch {
-          // Ignore cleanup error
-        }
-      } catch (subErr) {
-        isoResults.push(`create(ficha sem pagamentos): ${formatFirebaseErrDetail(subErr)}`);
-      }
-
-      // A4: create fichas/999999999996 WITHOUT createdByUid/updatedByUid
-      const isoMinId = 999999999996;
-      const isoMinRef = doc(db, 'fichas', String(isoMinId));
-      try {
-        const noUidPayload = buildFirestoreFichaPayload(
-          { ...baseProbeFicha, id: isoMinId, pagamentos: [] },
-          { mode: 'portal-create', uid: undefined },
-        );
-        await setDoc(isoMinRef, noUidPayload);
-        isoResults.push('create(ficha sem uid): OK');
-        try {
-          await deleteDoc(isoMinRef);
-        } catch {
-          // Ignore cleanup error
-        }
-      } catch (subErr) {
-        isoResults.push(`create(ficha sem uid): ${formatFirebaseErrDetail(subErr)}`);
-      }
+      const fieldProbe = await runFieldByFieldProbes(true);
+      isoResults.push(...fieldProbe.results);
 
       checks.push({
         id: 'probe-isolation',
-        label: 'Etapa 4b · Sonda de isolamento da causa',
+        label: 'Etapa 4b · Teste campo a campo (isolamento)',
         status: 'warn',
         detail: isoResults.join(' | '),
+      });
+    }
+
+    // Etapa 4b: Verify all optional groups individually even when Sonda A succeeds with lean payload
+    if (createdOk) {
+      const fieldProbe = await runFieldByFieldProbes(false);
+      if (fieldProbe.anyFailed) rulesOutOfSyncSuspected = true;
+      checks.push({
+        id: 'probe-field-matrix',
+        label: 'Etapa 4b · Teste campo a campo (grupos opcionais)',
+        status: fieldProbe.anyFailed ? 'warn' : 'ok',
+        detail: fieldProbe.results.join(' | '),
       });
     }
 
@@ -1693,9 +1947,7 @@ export async function runFirebaseDiagnostic(uid?: string): Promise<FirebaseDiagn
           },
           { mode: 'portal-update', uid: resolvedUid || undefined },
         );
-        const updateFields: Record<string, unknown> = { ...checkoutPayload };
-        delete updateFields.createdAt;
-        delete updateFields.createdByUid;
+        const updateFields = buildFichaUpdateFields({}, checkoutPayload);
         await updateDoc(probeRef, updateFields);
         checks.push({
           id: 'probe-update-doc',
@@ -1780,6 +2032,7 @@ export async function repairLegacyFirestoreRecords(uid?: string): Promise<{
   repairedServicos: number;
   failed: Array<{ path: string; error: string }>;
 }> {
+  const effectiveUid = uid || auth.currentUser?.uid || undefined;
   const photos = loadLocalPhotosMap();
   const [fSnap, sSnap] = await Promise.all([
     getDocsFromServer(query(collection(db, 'fichas'), limit(500))),
@@ -1800,27 +2053,27 @@ export async function repairLegacyFirestoreRecords(uid?: string): Promise<{
       if (typeof raw.foto === 'string' && raw.foto.startsWith('data:image/')) {
         saveLocalPhoto('ficha', hydrated.id, raw.foto);
       }
-      const payload = buildFirestoreFichaPayload(hydrated, { mode: 'portal-update', uid });
+      const payload = buildFirestoreFichaPayload(hydrated, { mode: 'portal-update', uid: effectiveUid });
       if (typeof raw.id === 'number' && Number.isFinite(raw.id) && raw.id >= 1) {
         payload.id = raw.id;
       }
       const existingCreatedAt = extractFirestoreTimestamp(raw.createdAt);
+      payload.createdAt = existingCreatedAt ?? serverTimestamp();
+      if (typeof raw.createdByUid === 'string' && raw.createdByUid.length <= 128) {
+        payload.createdByUid = raw.createdByUid;
+      }
       if (existingCreatedAt) {
-        const updateFields: Record<string, unknown> = { ...payload };
-        delete updateFields.createdAt;
-        delete updateFields.createdByUid;
-        if ('pagamentos' in raw && !('pagamentos' in payload)) {
-          updateFields.pagamentos = deleteField();
+        const updateFields = buildFichaUpdateFields(raw, payload);
+        try {
+          await updateDoc(doc(db, 'fichas', d.id), updateFields);
+        } catch (updateErr) {
+          if (isPermissionDeniedError(updateErr)) {
+            await setDoc(doc(db, 'fichas', d.id), payload);
+          } else {
+            throw updateErr;
+          }
         }
-        for (const extraKey of Object.keys(raw).filter((k) => !FICHA_ALLOWED_KEYS.has(k))) {
-          updateFields[extraKey] = deleteField();
-        }
-        await updateDoc(doc(db, 'fichas', d.id), updateFields);
       } else {
-        payload.createdAt = serverTimestamp();
-        if (typeof raw.createdByUid === 'string' && raw.createdByUid.length <= 128) {
-          payload.createdByUid = raw.createdByUid;
-        }
         await setDoc(doc(db, 'fichas', d.id), payload);
       }
       repairedFichas++;
@@ -1842,23 +2095,24 @@ export async function repairLegacyFirestoreRecords(uid?: string): Promise<{
       if (typeof raw.foto === 'string' && raw.foto.startsWith('data:image/')) {
         saveLocalPhoto('srv', Number(srv.id), raw.foto);
       }
-      const payload = buildFirestoreServicoPayload(srv, 'update', uid);
+      const payload = buildFirestoreServicoPayload(srv, 'update', effectiveUid);
       if (typeof raw.id === 'number' && Number.isFinite(raw.id) && raw.id >= 1) {
         payload.id = raw.id;
       }
       const existingCreatedAt = extractFirestoreTimestamp(raw.createdAt);
+      payload.createdAt = existingCreatedAt ?? serverTimestamp();
       if (existingCreatedAt) {
-        const updateFields: Record<string, unknown> = { ...payload };
-        delete updateFields.createdAt;
-        if ('pagamentos' in raw && !('pagamentos' in payload)) {
-          updateFields.pagamentos = deleteField();
+        const updateFields = buildServicoUpdateFields(raw, payload);
+        try {
+          await updateDoc(doc(db, 'servicos', d.id), updateFields);
+        } catch (updateErr) {
+          if (isPermissionDeniedError(updateErr)) {
+            await setDoc(doc(db, 'servicos', d.id), payload);
+          } else {
+            throw updateErr;
+          }
         }
-        for (const extraKey of Object.keys(raw).filter((k) => !SERVICO_ALLOWED_KEYS.has(k))) {
-          updateFields[extraKey] = deleteField();
-        }
-        await updateDoc(doc(db, 'servicos', d.id), updateFields);
       } else {
-        payload.createdAt = serverTimestamp();
         await setDoc(doc(db, 'servicos', d.id), payload);
       }
       repairedServicos++;
