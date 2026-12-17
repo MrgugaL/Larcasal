@@ -1110,12 +1110,17 @@ export default function App() {
   if (!user) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F8F3ED] p-5">
-        <div className="w-full max-w-md rounded-2xl border border-[#E6DFD5] bg-white p-8 text-center shadow-lg">
-          <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#F4DFD5] text-[#D36F44]">
-            <PawPrint className="h-7 w-7" />
+        <div className="w-full max-w-md rounded-2xl border border-[#E6DFD5] bg-white p-6 text-center shadow-lg sm:p-8">
+          <div className="mx-auto mb-4 flex items-center justify-center rounded-2xl border border-[#E6DFD5] bg-[#FDFBF8] p-3">
+            <img
+              src="/assets/aistudio/Design_sem_nome__4__3da4e45e.png"
+              alt="Lar Casal Pet"
+              referrerPolicy="no-referrer"
+              className="max-h-40 w-auto object-contain"
+            />
           </div>
           <h1 className="font-display text-3xl font-bold text-[#3D2618]">Lar Casal Pet</h1>
-          <p className="mt-2 text-sm leading-relaxed text-[#7A6052]">
+          <p className="mt-1.5 text-sm leading-relaxed text-[#7A6052]">
             Entre com sua conta Google autorizada para acessar suas fichas, agenda e financeiro{' '}
             {isCloudflareMode ? 'no Cloudflare D1' : 'na nuvem'}.
           </p>
@@ -1124,7 +1129,7 @@ export default function App() {
             type="button"
             disabled={authBusy}
             onClick={() => void handleGoogleLogin()}
-            className="mt-6 inline-flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-xl bg-[#3D2618] px-5 py-3 text-sm font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+            className="mt-5 inline-flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-xl bg-[#3D2618] px-5 py-3 text-sm font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60"
           >
             <Cloud className="h-4 w-4 text-[#D36F44]" />
             {authBusy ? 'Abrindo login Google...' : 'Entrar com Google'}
@@ -1136,7 +1141,7 @@ export default function App() {
             </p>
           )}
 
-          <div className="mt-6 border-t border-[#E6DFD5] pt-5">
+          <div className="mt-5 border-t border-[#E6DFD5] pt-4">
             <a
               href={activeWorkerUrl ? `?ficha=1&worker=${encodeURIComponent(activeWorkerUrl)}` : '?ficha=1'}
               className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl border border-[#E6DFD5] bg-[#F8F3ED] px-4 py-2 text-xs font-semibold text-[#3D2618] hover:border-[#D36F44]"
@@ -1332,6 +1337,7 @@ export default function App() {
             config={config}
             onNavigate={setActiveTab}
             onOpenFicha={(fichaId) => setModal({ kind: 'ficha-view', fichaId })}
+            onCreateFicha={openCreateFicha}
             onToast={showToast}
           />
         )}

@@ -3,7 +3,9 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit,
   onSnapshot,
   query,
@@ -12,6 +14,8 @@ import {
   Timestamp,
   where,
   writeBatch,
+  type CollectionReference,
+  type DocumentReference,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { OperationType, db, handleFirestoreError } from '../firebase';
@@ -29,6 +33,47 @@ function num(val: unknown, min = 0, max = 10000000): number {
   const n = Number(val);
   if (!Number.isFinite(n)) return min;
   return Math.min(max, Math.max(min, n));
+}
+
+function extractFirestoreTimestamp(val: unknown): Timestamp | null {
+  if (val instanceof Timestamp) return val;
+  if (val && typeof val === 'object') {
+    const obj = val as { seconds?: unknown; nanoseconds?: unknown; toDate?: unknown };
+    if (
+      typeof obj.seconds === 'number' &&
+      Number.isFinite(obj.seconds) &&
+      typeof obj.nanoseconds === 'number' &&
+      Number.isFinite(obj.nanoseconds) &&
+      typeof obj.toDate === 'function'
+    ) {
+      return new Timestamp(obj.seconds, obj.nanoseconds);
+    }
+  }
+  return null;
+}
+
+async function readDocServerFirst(ref: DocumentReference) {
+  try {
+    return await getDocFromServer(ref);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+    if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('network')) {
+      return getDoc(ref);
+    }
+    throw err;
+  }
+}
+
+async function readCollectionServerFirst(colRef: CollectionReference) {
+  try {
+    return await getDocsFromServer(colRef);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+    if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('network')) {
+      return getDocs(colRef);
+    }
+    throw err;
+  }
 }
 
 export function clientKeyToDocId(clientKey: string): string {
@@ -349,8 +394,9 @@ export async function saveFichaToFirestore(ficha: Ficha, existsInCloud: boolean,
   }
   const ref = doc(db, 'fichas', docId);
   let opType: OperationType = existsInCloud ? OperationType.UPDATE : OperationType.CREATE;
+  let debugMeta: Record<string, unknown> = { docId, existsInCloud };
   try {
-    const snap = await getDoc(ref);
+    const snap = await readDocServerFirst(ref);
     if (snap.exists()) {
       opType = OperationType.UPDATE;
       const existingData = snap.data() as Record<string, unknown>;
@@ -358,20 +404,30 @@ export async function saveFichaToFirestore(ficha: Ficha, existsInCloud: boolean,
       if (typeof existingData.id === 'number' && Number.isFinite(existingData.id) && existingData.id >= 1) {
         payload.id = existingData.id;
       }
-      if (existingData.createdAt instanceof Timestamp) {
-        payload.createdAt = existingData.createdAt;
-      } else {
-        payload.createdAt = serverTimestamp();
+      const existingCreatedAt = extractFirestoreTimestamp(existingData.createdAt);
+      payload.createdAt = existingCreatedAt ?? serverTimestamp();
+      if (typeof existingData.createdByUid === 'string' && existingData.createdByUid.length <= 128) {
+        payload.createdByUid = existingData.createdByUid;
       }
-      if (typeof existingData.createdByUid === 'string' && existingData.createdByUid.trim().length > 0) {
-        payload.createdByUid = existingData.createdByUid.trim().slice(0, 128);
-      }
+      debugMeta = {
+        docId,
+        existedOnServer: true,
+        existingId: existingData.id,
+        incomingId: payload.id,
+        hasExistingCreatedAt: Boolean(existingCreatedAt),
+        existingCreatedAtRawType: typeof existingData.createdAt,
+        hasExistingCreatedByUid: typeof existingData.createdByUid === 'string',
+        payloadKeysCount: Object.keys(payload).length,
+      };
       await setDoc(ref, payload);
     } else {
       opType = OperationType.CREATE;
-      await setDoc(ref, buildFirestoreFichaPayload(ficha, { mode: 'portal-create', uid }));
+      const payload = buildFirestoreFichaPayload(ficha, { mode: 'portal-create', uid });
+      debugMeta = { docId, existedOnServer: false, incomingId: payload.id };
+      await setDoc(ref, payload);
     }
   } catch (err) {
+    console.warn('[saveFichaToFirestore] diagnostic:', debugMeta);
     handleFirestoreError(err, opType, path);
   }
 }
@@ -393,7 +449,7 @@ export async function saveServicoToFirestore(srv: Servico, existsInCloud: boolea
   const ref = doc(db, 'servicos', docId);
   let opType: OperationType = existsInCloud ? OperationType.UPDATE : OperationType.CREATE;
   try {
-    const snap = await getDoc(ref);
+    const snap = await readDocServerFirst(ref);
     if (snap.exists()) {
       opType = OperationType.UPDATE;
       const existingData = snap.data() as Record<string, unknown>;
@@ -401,11 +457,8 @@ export async function saveServicoToFirestore(srv: Servico, existsInCloud: boolea
       if (typeof existingData.id === 'number' && Number.isFinite(existingData.id) && existingData.id >= 1) {
         payload.id = existingData.id;
       }
-      if (existingData.createdAt instanceof Timestamp) {
-        payload.createdAt = existingData.createdAt;
-      } else {
-        payload.createdAt = serverTimestamp();
-      }
+      const existingCreatedAt = extractFirestoreTimestamp(existingData.createdAt);
+      payload.createdAt = existingCreatedAt ?? serverTimestamp();
       await setDoc(ref, payload);
     } else {
       opType = OperationType.CREATE;
@@ -435,15 +488,16 @@ export async function saveClientObsToFirestore(
   const ref = doc(db, 'clientesObs', docId);
   let opType: OperationType = existsInCloud ? OperationType.UPDATE : OperationType.CREATE;
   try {
-    const snap = await getDoc(ref);
+    const snap = await readDocServerFirst(ref);
     if (snap.exists()) {
       opType = OperationType.UPDATE;
       const existingData = snap.data() as Record<string, unknown>;
+      const existingCreatedAt = extractFirestoreTimestamp(existingData.createdAt);
       await setDoc(ref, {
         clientKey: clip(clientKey, 300),
         note: clip(note, 3000),
         ...(uid ? { updatedByUid: uid } : {}),
-        createdAt: existingData.createdAt instanceof Timestamp ? existingData.createdAt : serverTimestamp(),
+        createdAt: existingCreatedAt ?? serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -493,25 +547,31 @@ export async function syncTasksToFirestore(
     const old = prevMap.get(id);
     if (!old || old.priority !== item.priority || old.texto !== item.texto || old.feito !== item.feito) {
       const ref = doc(db, 'tasks', String(id));
+      let existingCreatedAt: Timestamp | null = null;
+      let existingNumericId = id;
       if (existingIds.has(id)) {
-        batch.update(ref, {
-          priority: item.priority,
-          texto: clip(item.texto, 300) || 'Tarefa',
-          feito: Boolean(item.feito),
-          ...(uid ? { updatedByUid: uid } : {}),
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        batch.set(ref, {
-          id,
-          priority: item.priority,
-          texto: clip(item.texto, 300) || 'Tarefa',
-          feito: Boolean(item.feito),
-          ...(uid ? { updatedByUid: uid } : {}),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        try {
+          const snap = await readDocServerFirst(ref);
+          if (snap.exists()) {
+            const d = snap.data() as Record<string, unknown>;
+            existingCreatedAt = extractFirestoreTimestamp(d.createdAt);
+            if (typeof d.id === 'number' && Number.isFinite(d.id) && d.id >= 1) {
+              existingNumericId = d.id;
+            }
+          }
+        } catch {
+          // Proceed with serverTimestamp fallback
+        }
       }
+      batch.set(ref, {
+        id: existingNumericId,
+        priority: item.priority,
+        texto: clip(item.texto, 300) || 'Tarefa',
+        feito: Boolean(item.feito),
+        ...(uid ? { updatedByUid: uid } : {}),
+        createdAt: existingCreatedAt ?? serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       ops++;
     }
   }
@@ -532,9 +592,10 @@ export async function saveAppSettingsToFirestore(
   const ref = doc(db, 'settings', 'app');
   let opType: OperationType = existsInCloud ? OperationType.UPDATE : OperationType.CREATE;
   try {
-    const snap = await getDoc(ref);
+    const snap = await readDocServerFirst(ref);
     opType = snap.exists() ? OperationType.UPDATE : OperationType.CREATE;
     const existingData = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+    const existingCreatedAt = extractFirestoreTimestamp(existingData?.createdAt);
     await setDoc(ref, {
       defaultDiaria: num(cfg.defaultDiaria, 0, 100000),
       defaultPetloveTaxa: num(cfg.defaultPetloveTaxa, 0, 100),
@@ -542,8 +603,7 @@ export async function saveAppSettingsToFirestore(
       lockEnabled: Boolean(cfg.lockEnabled),
       passcodeHash: clip(cfg.passcodeHash, 128),
       ...(uid ? { updatedByUid: uid } : {}),
-      createdAt:
-        existingData?.createdAt instanceof Timestamp ? existingData.createdAt : serverTimestamp(),
+      createdAt: existingCreatedAt ?? serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -567,14 +627,14 @@ export async function saveStaffEmailsToFirestore(
   const ref = doc(db, 'settings', 'staff');
   let opType: OperationType = existsInCloud ? OperationType.UPDATE : OperationType.CREATE;
   try {
-    const snap = await getDoc(ref);
+    const snap = await readDocServerFirst(ref);
     opType = snap.exists() ? OperationType.UPDATE : OperationType.CREATE;
     const existingData = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+    const existingCreatedAt = extractFirestoreTimestamp(existingData?.createdAt);
     await setDoc(ref, {
       emails: normalized,
       ...(uid ? { updatedByUid: uid } : {}),
-      createdAt:
-        existingData?.createdAt instanceof Timestamp ? existingData.createdAt : serverTimestamp(),
+      createdAt: existingCreatedAt ?? serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -774,10 +834,10 @@ export async function migrateBackupToFirestore(params: {
   >();
   try {
     const [fSnap, sSnap, oSnap, tSnap] = await Promise.all([
-      getDocs(collection(db, 'fichas')),
-      getDocs(collection(db, 'servicos')),
-      getDocs(collection(db, 'clientesObs')),
-      getDocs(collection(db, 'tasks')),
+      readCollectionServerFirst(collection(db, 'fichas')),
+      readCollectionServerFirst(collection(db, 'servicos')),
+      readCollectionServerFirst(collection(db, 'clientesObs')),
+      readCollectionServerFirst(collection(db, 'tasks')),
     ]);
     for (const [colName, snap] of [
       ['fichas', fSnap],
@@ -790,8 +850,8 @@ export async function migrateBackupToFirestore(params: {
         serverMeta.set(`${colName}/${d.id}`, {
           exists: true,
           id: typeof data.id === 'number' && Number.isFinite(data.id) && data.id >= 1 ? data.id : undefined,
-          createdAt: data.createdAt instanceof Timestamp ? data.createdAt : undefined,
-          createdByUid: typeof data.createdByUid === 'string' ? data.createdByUid : undefined,
+          createdAt: extractFirestoreTimestamp(data.createdAt) ?? undefined,
+          createdByUid: typeof data.createdByUid === 'string' && data.createdByUid.length <= 128 ? data.createdByUid : undefined,
         });
       }
     }
